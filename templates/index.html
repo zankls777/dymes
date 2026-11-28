@@ -188,8 +188,10 @@
                     {% if session.get('is_admin') or (session.get('user_permissions') or {}).get('can_file_management') %}
                     <a class="btn btn-sm" href="{{ url_for('main.file_management') }}"><i class="fa fa-folder-open me-1"></i>文件管理</a>
                     {% endif %}
-                    {% if session.get('user_id') %}
+                    {% if session.get('is_admin') or (session.get('user_permissions') or {}).get('can_wire_scan_entry') %}
                     <a class="btn btn-sm" href="{{ url_for('main.wire_scan_entry') }}"><i class="fa fa-barcode me-1"></i>扫描录入</a>
+                    {% endif %}
+                    {% if session.get('is_admin') or (session.get('user_permissions') or {}).get('can_wire_lot_login') %}
                     <a class="btn btn-sm" href="{{ url_for('main.wire_lot_login') }}"><i class="fa fa-sign-in me-1"></i>LOT登录</a>
                     {% endif %}
                 </div>

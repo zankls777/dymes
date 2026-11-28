@@ -18,12 +18,13 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 # 确保项目根目录在 path 中
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, PROJECT_ROOT)
 
-from flask import Flask  # noqa: E402
+from flask import Flask, Blueprint, Response  # noqa: E402
 
 from db import db  # noqa: E402
 from models.user_info import UserInfo  # noqa: E402
@@ -36,6 +37,8 @@ from utils.permission_utils import (  # noqa: E402
     check_permission, check_multiple_permissions, get_user_permissions,
     get_effective_permission_view,
 )
+from app_factory import _restrict_zero_permission_users, login_manager  # noqa: E402
+import routes as main_routes  # noqa: E402
 
 NAS_CODES = (
     'can_nas_file_search',
@@ -180,14 +183,14 @@ class PermissionTestCase(unittest.TestCase):
         ok, msg, group = rbac_service.create_group('临时组', 'tmp_group')
         self.assertTrue(ok, msg)
         group_id = group.id
-        rbac_service.set_group_permissions(group_id, allows={'can_test_sheet'})
+        rbac_service.set_group_permissions(group_id, allows={'can_mes_plan'})
         rbac_service.set_user_groups(user.id, [group_id])
-        self.assertTrue(check_permission(user.id, 'can_test_sheet'))
+        self.assertTrue(check_permission(user.id, 'can_mes_plan'))
 
         ok, msg = rbac_service.update_group(group_id, is_active=False)
         self.assertTrue(ok, msg)
         rbac_service.invalidate_user_permission_cache(user.id)
-        self.assertFalse(check_permission(user.id, 'can_test_sheet'))
+        self.assertFalse(check_permission(user.id, 'can_mes_plan'))
 
     def test_admin_always_allowed(self):
         """管理员恒有全部权限（含 NAS）"""
@@ -244,6 +247,255 @@ class PermissionTestCase(unittest.TestCase):
         self.assertIn('can_nas_file_search', PAGE_PERMISSION_CODES)
         for code in PAGE_PERMISSION_CODES:
             self.assertIn(code, PERMISSION_CODES, code)
+
+
+class ZeroPermissionRequestGuardTestCase(unittest.TestCase):
+    """零权限账号的请求级隔离测试（不依赖完整应用启动）"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = Flask(
+            __name__, static_folder=os.path.join(PROJECT_ROOT, 'static'))
+        cls.app.config.update(
+            TESTING=True,
+            SECRET_KEY='zero-permission-test',
+            SQLALCHEMY_DATABASE_URI='sqlite:///:memory:',
+            SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        )
+        main = Blueprint('main', __name__)
+
+        @main.route('/')
+        def index():
+            return 'home'
+
+        @main.route('/login')
+        def login():
+            return 'login'
+
+        @main.route('/logout')
+        def logout():
+            return 'logout'
+
+        @main.route('/maintenance')
+        def maintenance_page():
+            return 'maintenance'
+
+        @main.route('/file_management')
+        def file_management():
+            return 'business'
+
+        @main.route('/api/files')
+        def files_api():
+            return {'success': True}
+
+        cls.app.register_blueprint(main)
+        cls.app.before_request(_restrict_zero_permission_users)
+        db.init_app(cls.app)
+        with cls.app.app_context():
+            db.create_all()
+
+    @classmethod
+    def tearDownClass(cls):
+        with cls.app.app_context():
+            db.session.remove()
+            db.drop_all()
+
+    def setUp(self):
+        self.ctx = self.app.app_context()
+        self.ctx.push()
+        db.drop_all()
+        db.create_all()
+        rbac_service.invalidate_user_permission_cache(None)
+        self.user = UserInfo(username='zero_user', password='x', is_active=True)
+        db.session.add(self.user)
+        db.session.commit()
+        self.client = self.app.test_client()
+        with self.client.session_transaction() as sess:
+            sess['user_id'] = self.user.id
+
+    def tearDown(self):
+        db.session.remove()
+        self.ctx.pop()
+
+    def test_zero_permission_only_allows_home_and_basics(self):
+        self.assertEqual(self.client.get('/').status_code, 200)
+        self.assertEqual(self.client.get('/logout').status_code, 200)
+        static_resp = self.client.get('/static/css/bootstrap.min.css')
+        self.assertEqual(static_resp.status_code, 200)
+        static_resp.close()
+        self.assertEqual(self.client.get('/not-exists').status_code, 404)
+        self.assertEqual(self.client.get('/file_management').status_code, 403)
+        api_resp = self.client.get('/api/files')
+        self.assertEqual(api_resp.status_code, 403)
+        self.assertEqual(api_resp.get_json().get('code'), 403)
+        # 即使文件不存在，也应在静态视图读取前被权限守卫拒绝
+        self.assertEqual(self.client.get(
+            '/static/uploads/SubList/__permission_probe__.xlsx').status_code, 403)
+
+    def test_permission_grant_and_revoke_take_effect_without_new_session(self):
+        self.assertEqual(self.client.get('/file_management').status_code, 403)
+        ok, msg = rbac_service.sync_overrides_from_selected(
+            self.user.id, {'can_nas_file_search'})
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.client.get('/file_management').status_code, 200)
+        ok, msg = rbac_service.sync_overrides_from_selected(self.user.id, set())
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.client.get('/file_management').status_code, 403)
+
+    def test_admin_bypasses_zero_permission_guard(self):
+        self.user.is_admin = True
+        db.session.commit()
+        rbac_service.invalidate_user_permission_cache(self.user.id)
+        self.assertEqual(self.client.get('/file_management').status_code, 200)
+
+
+class RouteResourcePermissionTestCase(unittest.TestCase):
+    """代表性业务接口的页面/执行/下载权限隔离测试"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = Flask(__name__)
+        cls.app.config.update(
+            TESTING=True,
+            SECRET_KEY='route-permission-test',
+            SQLALCHEMY_DATABASE_URI='sqlite:///:memory:',
+            SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        )
+        db.init_app(cls.app)
+        login_manager.init_app(cls.app)
+        route_specs = [
+            ('/api/files', main_routes.list_uploaded_files, ['GET']),
+            ('/api/files/ids', main_routes.get_all_file_ids, ['GET']),
+            ('/api/files/all_slim', main_routes.get_all_files_slim, ['GET']),
+            ('/api/file_headers', main_routes.api_file_headers, ['POST']),
+            ('/api/file_compare', main_routes.api_file_compare, ['POST']),
+            ('/api/file_compare_multi', main_routes.api_file_compare_multi, ['POST']),
+            ('/api/file_compare_multi/download',
+             main_routes.api_file_compare_multi_download, ['POST']),
+            ('/rw_comparison', main_routes.rw_comparison, ['GET']),
+            ('/api/rw_comparison/upload', main_routes.api_rw_comparison_upload, ['POST']),
+            ('/api/rw_comparison/manual_add',
+             main_routes.api_rw_comparison_manual_add, ['POST']),
+            ('/api/rw_comparison/select_compare',
+             main_routes.api_rw_comparison_select_compare, ['POST']),
+            ('/api/rw_comparison/options', main_routes.api_rw_comparison_options, ['GET']),
+            ('/api/rw_comparison/download_list',
+             main_routes.api_rw_comparison_download_list, ['POST']),
+            ('/api/rw_comparison/download_detail_zip',
+             main_routes.api_rw_comparison_download_detail_zip, ['POST']),
+            ('/invest_tidy/batch_download',
+             main_routes.invest_tidy_batch_download, ['POST']),
+            ('/invest_tidy/reupload', main_routes.invest_tidy_reupload, ['POST']),
+            ('/invest_tidy/delete', main_routes.invest_tidy_delete, ['POST']),
+        ]
+        for path, view, methods in route_specs:
+            cls.app.add_url_rule(path, view.__name__, view, methods=methods)
+        with cls.app.app_context():
+            db.create_all()
+
+    @classmethod
+    def tearDownClass(cls):
+        with cls.app.app_context():
+            db.session.remove()
+            db.drop_all()
+
+    def setUp(self):
+        self.ctx = self.app.app_context()
+        self.ctx.push()
+        db.drop_all()
+        db.create_all()
+        rbac_service.invalidate_user_permission_cache(None)
+        self.user = UserInfo(username='route_user', password='x', is_active=True)
+        db.session.add(self.user)
+        db.session.commit()
+        self.client = self._client_for(self.user)
+
+    def tearDown(self):
+        db.session.remove()
+        self.ctx.pop()
+
+    def _client_for(self, user):
+        client = self.app.test_client()
+        with client.session_transaction() as sess:
+            sess['user_id'] = user.id
+            sess['_user_id'] = str(user.id)
+            sess['_fresh'] = True
+        return client
+
+    def test_file_lists_require_file_or_comparison_permission(self):
+        paths = ('/api/files', '/api/files/ids', '/api/files/all_slim')
+        with patch.object(main_routes, 'check_multiple_permissions', return_value=False):
+            for path in paths:
+                self.assertEqual(self.client.get(path).status_code, 403, path)
+        with patch.object(main_routes, 'check_multiple_permissions', return_value=True):
+            for path in paths:
+                self.assertEqual(self.client.get(path).status_code, 200, path)
+
+    def test_file_compare_requires_execute_permission(self):
+        paths = ('/api/file_headers', '/api/file_compare', '/api/file_compare_multi')
+        with patch.object(main_routes, 'check_permission', return_value=False):
+            for path in paths:
+                self.assertEqual(self.client.post(path, json={}).status_code, 403, path)
+        with patch.object(main_routes, 'check_permission', return_value=True):
+            for path in paths:
+                # 通过鉴权后才进入参数校验，空参数应返回400而非403
+                self.assertEqual(self.client.post(path, json={}).status_code, 400, path)
+
+    def test_compare_downloads_require_download_permission(self):
+        paths = (
+            '/api/file_compare_multi/download',
+            '/api/rw_comparison/download_list',
+            '/api/rw_comparison/download_detail_zip',
+        )
+        with patch.object(main_routes, 'check_permission', return_value=False):
+            for path in paths:
+                self.assertEqual(self.client.post(path, json={}).status_code, 403, path)
+        with patch.object(main_routes, 'check_permission', return_value=True):
+            for path in paths:
+                self.assertEqual(self.client.post(path, json={}).status_code, 400, path)
+
+    def test_rw_compare_requires_execute_permission(self):
+        paths = (
+            '/api/rw_comparison/upload',
+            '/api/rw_comparison/manual_add',
+            '/api/rw_comparison/select_compare',
+        )
+        with patch.object(main_routes, 'check_permission', return_value=False):
+            for path in paths:
+                self.assertEqual(self.client.post(path, json={}).status_code, 403, path)
+        with patch.object(main_routes, 'check_permission', return_value=True):
+            for path in paths:
+                self.assertEqual(self.client.post(path, json={}).status_code, 400, path)
+
+    def test_rw_options_and_page_use_rw_page_permission(self):
+        with patch.object(main_routes, 'check_permission', return_value=False):
+            self.assertEqual(self.client.get('/api/rw_comparison/options').status_code, 403)
+        with patch.object(main_routes, 'check_permission', return_value=True):
+            self.assertEqual(self.client.get('/api/rw_comparison/options').status_code, 200)
+
+        # 仅有文件对比页面权限，不能访问RW对比页面
+        ok, msg = rbac_service.sync_overrides_from_selected(
+            self.user.id, {'can_file_comparison'})
+        self.assertTrue(ok, msg)
+        with patch.object(main_routes, 'forbidden_page', return_value=Response(status=403)):
+            self.assertEqual(self.client.get('/rw_comparison').status_code, 403)
+
+    def test_invest_write_routes_check_permission_before_input(self):
+        paths = (
+            '/invest_tidy/batch_download', '/invest_tidy/reupload', '/invest_tidy/delete')
+        with patch.object(main_routes, 'check_permission', return_value=False), \
+                patch.object(main_routes, 'forbidden_page', return_value=Response(status=403)):
+            for path in paths:
+                self.assertEqual(self.client.post(path, data={}).status_code, 403, path)
+
+    def test_admin_passes_resource_permission_checks(self):
+        admin = UserInfo(username='route_admin', password='x', is_admin=True, is_active=True)
+        db.session.add(admin)
+        db.session.commit()
+        client = self._client_for(admin)
+        self.assertEqual(client.get('/api/files').status_code, 200)
+        self.assertEqual(client.post('/api/file_compare', json={}).status_code, 400)
+        self.assertEqual(client.post('/api/rw_comparison/manual_add', json={}).status_code, 400)
 
 
 if __name__ == '__main__':

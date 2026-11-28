@@ -617,6 +617,9 @@ def _compare_dfs(df1: pd.DataFrame, df2: pd.DataFrame, key_column: str, compare_
 def list_uploaded_files():
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_multiple_permissions(
+            session['user_id'], ['can_file_management', 'can_file_comparison']):
+        return jsonify({'success': False, 'error': '您没有查看文件列表的权限'}), 403
     try:
         page = request.args.get('page', 1, type=int)
         per_page = request.args.get('per_page', 10, type=int)
@@ -671,6 +674,9 @@ def get_all_file_ids():
     """获取所有文件ID，用于全选功能"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_multiple_permissions(
+            session['user_id'], ['can_file_management', 'can_file_comparison']):
+        return jsonify({'success': False, 'error': '您没有查看文件列表的权限'}), 403
     try:
         search = request.args.get('search', '', type=str).strip()
         ftype = request.args.get('type', '', type=str).strip()
@@ -710,6 +716,9 @@ def get_all_files_slim():
     """
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_multiple_permissions(
+            session['user_id'], ['can_file_management', 'can_file_comparison']):
+        return jsonify({'success': False, 'error': '您没有查看文件列表的权限'}), 403
     try:
         search = request.args.get('search', '', type=str).strip()
         ftype = request.args.get('type', '', type=str).strip()
@@ -1498,6 +1507,8 @@ def api_get_file_detail(file_id):
 @main_bp.route('/api/file_headers', methods=['POST'])
 @login_required
 def api_file_headers():
+    if not check_permission(session.get('user_id'), 'can_file_comparison_compare'):
+        return jsonify({'success': False, 'error': '您没有执行文件对比的权限'}), 403
     try:
         data = request.get_json() or {}
         fid1 = data.get('file_id_1')
@@ -1522,6 +1533,8 @@ def api_file_headers():
 @main_bp.route('/api/file_compare', methods=['POST'])
 @login_required
 def api_file_compare():
+    if not check_permission(session.get('user_id'), 'can_file_comparison_compare'):
+        return jsonify({'success': False, 'error': '您没有执行文件对比的权限'}), 403
     try:
         data = request.get_json() or {}
         fid1 = data.get('file_id_1')
@@ -1686,7 +1699,7 @@ def rw_comparison():
     user = db.session.get(UserInfo, session['user_id'])
     if not user.is_admin:
         permission = get_effective_permission_view(session['user_id'])
-        if not permission or not permission.can_file_comparison:
+        if not permission or not permission.can_rw_comparison:
             flash('您没有RW核对页面的访问权限', 'error')
             return forbidden_page('您没有RW核对页面的访问权限')
     return render_template('rw_comparison.html')
@@ -1698,7 +1711,9 @@ def api_rw_comparison_upload():
     """处理RW对比Excel文件上传"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
-    
+    if not check_permission(session['user_id'], 'can_rw_comparison_compare'):
+        return jsonify({'success': False, 'error': '您没有执行RW对比的权限'}), 403
+
     try:
         import pandas as pd
         import tempfile
@@ -1915,7 +1930,9 @@ def api_rw_comparison_manual_add():
     """处理手动添加的RW对比数据"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
-    
+    if not check_permission(session['user_id'], 'can_rw_comparison_compare'):
+        return jsonify({'success': False, 'error': '您没有执行RW对比的权限'}), 403
+
     try:
         # 获取请求数据
         data = request.get_json()
@@ -1975,7 +1992,9 @@ def api_rw_comparison_download():
     """下载RW对比差异文件"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    
+    if not check_permission(session['user_id'], 'can_rw_comparison_download'):
+        return forbidden_page('您没有下载RW对比结果的权限')
+
     try:
         import pandas as pd
         from openpyxl import Workbook
@@ -2196,7 +2215,9 @@ def api_rw_comparison_download_list():
     """下载RW对比结果清单"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
-    
+    if not check_permission(session['user_id'], 'can_rw_comparison_download'):
+        return jsonify({'success': False, 'error': '您没有下载RW对比结果的权限'}), 403
+
     try:
         import pandas as pd
         from openpyxl import Workbook
@@ -2290,7 +2311,9 @@ def api_rw_comparison_download_detail_zip():
     """下载所有RW对比结果详细文件的压缩包"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
-    
+    if not check_permission(session['user_id'], 'can_rw_comparison_download'):
+        return jsonify({'success': False, 'error': '您没有下载RW对比结果的权限'}), 403
+
     try:
         import zipfile
         from io import BytesIO
@@ -2476,6 +2499,8 @@ def api_rw_comparison_options():
     """获取可用于RW对比的资料选项列表（P/NO + EO 组合）"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_permission(session['user_id'], 'can_rw_comparison'):
+        return jsonify({'success': False, 'error': '您没有查看RW对比资料的权限'}), 403
     try:
         from models.sub_list import SubList
         from sqlalchemy import func
@@ -2539,6 +2564,8 @@ def api_rw_comparison_select_compare():
     """从资料库选择资料执行RW对比"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_permission(session['user_id'], 'can_rw_comparison_compare'):
+        return jsonify({'success': False, 'error': '您没有执行RW对比的权限'}), 403
     try:
         data = request.get_json()
         if not data or 'pairs' not in data:
@@ -3086,6 +3113,8 @@ def invest_tidy_batch_download():
     """
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
+    if not check_permission(session['user_id'], 'can_invest_tidy'):
+        return forbidden_page('您没有投入计划书页面的访问权限')
     names = request.form.getlist('filenames')
     names = [n for n in (x.strip() for x in names) if n]
     if not names:
@@ -3253,7 +3282,7 @@ def invest_summary_redirect():
     """旧页面 URL 重定向到「投入计划书」（保留参数）。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session.get('user_id'), 'can_invest_summary'):
+    if not check_permission(session.get('user_id'), 'can_invest_tidy'):
         current_app.logger.warning(f"用户 {session.get('username')} 尝试访问投资汇总页面，权限不足")
         return forbidden_page('您没有投入计划书页面的访问权限')
     qs = request.query_string.decode('utf-8', 'ignore')
@@ -3265,7 +3294,7 @@ def invest_summary_download_redirect():
     """旧下载 URL 重定向到「投入计划书」下载（保留参数）。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session.get('user_id'), 'can_invest_summary'):
+    if not check_permission(session.get('user_id'), 'can_invest_tidy'):
         current_app.logger.warning(f"用户 {session.get('username')} 尝试访问投资汇总下载，权限不足")
         return forbidden_page('您没有投入计划书页面的访问权限')
     qs = request.query_string.decode('utf-8', 'ignore')
@@ -3278,6 +3307,8 @@ def invest_tidy_reupload():
     """单个文件重新上传：同名覆盖入库数据，并替换页面列表中的条目。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
+    if not check_permission(session['user_id'], 'can_invest_tidy'):
+        return forbidden_page('您没有投入计划书页面的访问权限')
     old_name = request.form.get('old_name', '')
     upload = request.files.get('excelFile')
     if not upload or not upload.filename:
@@ -3326,6 +3357,8 @@ def invest_tidy_delete():
     """删除某文件的所有入库记录，并从页面列表移除。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
+    if not check_permission(session['user_id'], 'can_invest_tidy'):
+        return forbidden_page('您没有投入计划书页面的访问权限')
     name = request.form.get('filename', '')
     if not name:
         flash('缺少文件名参数', 'error')
@@ -18028,6 +18061,8 @@ def download_vehicle_details():
 @main_bp.route('/api/file_compare_multi', methods=['POST'])
 @login_required
 def api_file_compare_multi():
+    if not check_permission(session.get('user_id'), 'can_file_comparison_compare'):
+        return jsonify({'success': False, 'error': '您没有执行文件对比的权限'}), 403
     try:
         data = request.get_json() or {}
         baseline_id = data.get('baseline_file_id')
@@ -18747,6 +18782,8 @@ def api_usage_compare_multi_download():
 @main_bp.route('/api/file_compare_multi/download', methods=['POST'])
 @login_required
 def api_file_compare_multi_download():
+    if not check_permission(session.get('user_id'), 'can_file_comparison_download'):
+        return jsonify({'success': False, 'error': '您没有下载对比结果的权限'}), 403
     try:
         data = request.get_json() or {}
         payload = data.get('payload')

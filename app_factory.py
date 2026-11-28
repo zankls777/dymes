@@ -123,6 +123,37 @@ def _check_maintenance_mode():
         return None
 
 
+_ZERO_PERMISSION_ALLOWED_ENDPOINTS = frozenset({
+    'main.index', 'main.login', 'main.logout', 'main.maintenance_page',
+})
+
+
+def _restrict_zero_permission_users():
+    """零权限用户仅可访问首页、登录/登出及首页所需静态资源。"""
+    from flask import request, session, jsonify, abort, has_request_context
+
+    if not has_request_context():
+        return None
+    user_id = session.get('user_id')
+    if not user_id:
+        return None
+    endpoint = request.endpoint
+    # 未知端点继续交由 Flask 返回 404/405，避免统一变成 403
+    if endpoint is None or endpoint in _ZERO_PERMISSION_ALLOWED_ENDPOINTS:
+        return None
+    # 上传目录是业务资料，不能随公共 CSS/JS/字体一起放行
+    if endpoint == 'static' and not request.path.startswith('/static/uploads/'):
+        return None
+
+    from utils.permission_utils import get_user_permissions
+    permissions = get_user_permissions(user_id)
+    if any(permissions.values()):
+        return None
+    if _wants_json_request():
+        return jsonify({'success': False, 'error': '当前账号未分配功能权限', 'code': 403}), 403
+    abort(403)
+
+
 def _wants_json_request():
     """判断当前请求是否期望 JSON 响应（API/XHR）。"""
     try:
@@ -214,6 +245,9 @@ def create_app():
 
     # 维护模式全局拦截：开启后普通用户访问任意页面跳转维护页，管理员保持可访问
     app.before_request(_check_maintenance_mode)
+
+    # 零权限账号仅保留首页与基础登录资源，业务页面/API由服务端统一拒绝
+    app.before_request(_restrict_zero_permission_users)
 
     from routes import main_bp
     from routes_cad import cad_bp
