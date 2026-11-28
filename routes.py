@@ -5180,7 +5180,7 @@ def _generate_lot_excel(records, existing_pairs):
 @main_bp.route('/wire/lot_login/download')
 @login_required
 def wire_lot_login_download():
-    """LOT 登录记录导出 Excel（含实时资料状态，便于核实）"""
+    """按登记日期区间导出 LOT 登录记录，避免全量导出导致卡顿。"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
     if not check_permission(session.get('user_id'), 'can_wire_lot_login_download'):
@@ -5189,12 +5189,28 @@ def wire_lot_login_download():
         from models.lot_login_info import LotLoginInfo
         from utils.time_utils import get_utc8_time
 
-        # 只取导出需要的 10 列，避免全量 ORM 模型实例化
+        start_date = str(request.args.get('start_date') or '').strip()
+        end_date = str(request.args.get('end_date') or '').strip()
+        if not start_date or not end_date:
+            return jsonify({'success': False, 'error': '请选择登记开始日期和结束日期后再下载'}), 400
+        try:
+            start_dt = _dt.strptime(start_date, '%Y-%m-%d')
+            # 结束日期包含当天，查询上界使用次日零点
+            end_exclusive = _dt.strptime(end_date, '%Y-%m-%d') + timedelta(days=1)
+        except ValueError:
+            return jsonify({'success': False, 'error': '登记日期格式不正确'}), 400
+        if start_dt >= end_exclusive:
+            return jsonify({'success': False, 'error': '登记开始日期不能晚于结束日期'}), 400
+
+        # 只查询指定登记区间及导出所需列，避免全表读取和 ORM 模型实例化
         records = LotLoginInfo.query.with_entities(
             LotLoginInfo.lot_no, LotLoginInfo.vehicle_type, LotLoginInfo.item_name,
             LotLoginInfo.part_no, LotLoginInfo.jx_eo, LotLoginInfo.quantity,
             LotLoginInfo.source, LotLoginInfo.operator, LotLoginInfo.remark,
             LotLoginInfo.created_at,
+        ).filter(
+            LotLoginInfo.created_at >= start_dt,
+            LotLoginInfo.created_at < end_exclusive,
         ).order_by(
             LotLoginInfo.created_at.desc(), LotLoginInfo.id.desc()).all()
         existing_pairs = _batch_resource_map((r.part_no, r.jx_eo) for r in records)
@@ -5202,7 +5218,7 @@ def wire_lot_login_download():
         output, _ = _generate_lot_excel(records, existing_pairs)
 
         ts = get_utc8_time().strftime('%Y%m%d_%H%M%S')
-        filename = f'LOT登录数据_{ts}.xlsx'
+        filename = f'LOT登录数据_{start_date}_{end_date}_{ts}.xlsx'
         return send_file(
             output, as_attachment=True, download_name=filename,
             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

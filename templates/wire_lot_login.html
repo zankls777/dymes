@@ -151,8 +151,9 @@
                     </button>
                     {% endif %}
                     {% if session.get('is_admin') or permissions.get('can_wire_lot_login_download') %}
-                    <a class="btn btn-outline-success trigger-btn" href="/wire/lot_login/download">
-                        <i class="fa fa-download me-1"></i>下载 Excel
+                    <a class="btn btn-outline-success trigger-btn js-lot-download" href="/wire/lot_login/download"
+                       title="仅下载当前登记开始日期至结束日期内的数据">
+                        <i class="fa fa-download me-1"></i>按区间下载 Excel
                     </a>
                     {% endif %}
                 </div>
@@ -424,7 +425,7 @@
             <div class="container-fluid py-2">
                 <div class="d-flex align-items-center flex-wrap gap-2">
                     <h5 class="mb-0 me-auto" id="resultOverlayTitle"><i class="fa fa-flag-checkered me-2 text-success"></i>登录结果</h5>
-                    <a class="btn btn-outline-success btn-sm" href="/wire/lot_login/download" id="resultDownloadBtn">
+                    <a class="btn btn-outline-success btn-sm js-lot-download" href="/wire/lot_login/download" id="resultDownloadBtn">
                         <i class="fa fa-download me-1"></i>下载 Excel 核实
                     </a>
                     <button type="button" class="btn btn-outline-primary btn-sm" id="resultAgainBtn" style="display:none;">
@@ -1207,6 +1208,26 @@
             const filterStartDate = document.getElementById('filterStartDate');
             const filterEndDate = document.getElementById('filterEndDate');
             const limitSelect = document.getElementById('limitSelect');
+
+            // 两个下载入口统一使用页面当前登记日期区间，禁止无条件全量导出
+            function downloadLotsByDate(event) {
+                event.preventDefault();
+                const startDate = filterStartDate.value;
+                const endDate = filterEndDate.value;
+                if (!startDate || !endDate) {
+                    alert('请选择登记开始日期和结束日期后再下载');
+                    return;
+                }
+                if (startDate > endDate) {
+                    alert('登记开始日期不能晚于结束日期');
+                    return;
+                }
+                const params = new URLSearchParams({ start_date: startDate, end_date: endDate });
+                window.location.href = `/wire/lot_login/download?${params.toString()}`;
+            }
+            document.querySelectorAll('.js-lot-download').forEach(function(btn) {
+                btn.addEventListener('click', downloadLotsByDate);
+            });
 
             function syncFilterBtn() {
                 filterNoDataBtn.dataset.active = state.onlyNoData ? 'true' : 'false';
