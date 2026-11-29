@@ -28,7 +28,7 @@ def _port_in_use(port: int) -> bool:
 # 依赖导入同样要保护：双击运行时若解释器缺包（或指向 Microsoft Store 别名），
 # ModuleNotFoundError 会在任何保护之外抛出，窗口照样一闪而过。
 try:
-    from app_factory import create_app, db
+    from app_factory import create_app
 except ModuleNotFoundError as _imp_err:
     print(f"\n[ERROR] 缺少依赖模块: {_imp_err.name}")
     print(f"        当前解释器: {sys.executable}")
@@ -43,7 +43,6 @@ except ModuleNotFoundError as _imp_err:
 # ============================================================
 PORT = int(os.environ.get('APP_PORT', '5004'))            # 服务端口（默认 5004）
 ADMIN_USERNAME = os.environ.get('ADMIN_USERNAME', 'admin')  # 管理员账号
-
 
 
 def _ensure_admin_password():

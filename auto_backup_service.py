@@ -23,7 +23,7 @@ from utils.time_utils import get_utc8_time, format_utc8_time
 from datetime import datetime
 
 from db import db
-from data_management_service import backup_database, get_db_path
+from data_management_service import backup_database
 
 try:
     from openpyxl import Workbook, load_workbook
@@ -105,16 +105,6 @@ def last_success_time():
         if h.get('status') == 'SUCCESS':
             return h.get('time')
     return None
-
-
-def format_size(num):
-    if not num:
-        return '0 B'
-    for unit in ('B', 'KB', 'MB', 'GB'):
-        if num < 1024:
-            return f'{num:.1f} {unit}'
-        num /= 1024
-    return f'{num:.1f} TB'
 
 
 # ---------------------------------------------------------------------------

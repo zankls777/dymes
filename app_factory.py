@@ -4,17 +4,15 @@ import sys
 import time
 import threading
 import secrets
-from datetime import timedelta
 
 from flask import Flask
 import logging
 from logging.handlers import TimedRotatingFileHandler
 from db import db
 from flask_migrate import Migrate
-from jinja2.filters import FILTERS
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask_wtf import CSRFProtect
-from flask_login import LoginManager, UserMixin
+from flask_login import LoginManager
 from flask_caching import Cache
 from sqlalchemy import event
 
@@ -487,7 +485,6 @@ def create_app():
         try:
             if os.environ.get('RUN_STARTUP_MAINTENANCE', 'false').lower() == 'true':
                 from models.usage_list import UsageList
-                from sqlalchemy import or_
                 import os as _os
 
                 def _parse_vehicle_type_from_filename(filename: str):
@@ -559,7 +556,13 @@ def create_app():
                 )
             admin = UserInfo(username=_admin_user, password=generate_password_hash(_init_pass), is_admin=True)
             db.session.add(admin)
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception as _ce:
+                # 提交失败回滚并记录，避免启动时会话污染；账号可下次启动重建
+                db.session.rollback()
+                app.logger.error(f"创建管理员账号提交失败: {_ce}")
+                raise
         else:
             # 账号已存在：同步更新密码与管理员标记，保证 app.py 中的配置修改即时生效；
             # 管理员权限由 is_admin 直接放行，无需权限记录。
@@ -598,7 +601,12 @@ def create_app():
             else:
                 admin.password = generate_password_hash(_effective_pass)
             admin.is_admin = True
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception as _ce:
+                db.session.rollback()
+                app.logger.error(f"更新管理员账号提交失败: {_ce}")
+                raise
 
     # 设置日志：按天轮转，保留30天
     # 防死锁（2026-11-06 实发故障）：控制台/文件日志统一走 QueueHandler + QueueListener

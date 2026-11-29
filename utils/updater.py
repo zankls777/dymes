@@ -24,7 +24,6 @@ import tempfile
 import threading
 import time
 from datetime import datetime
-from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 

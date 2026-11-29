@@ -1,8 +1,6 @@
 
 # 在 models/ 目录下创建 query_helpers.py
 
-from flask_sqlalchemy import Pagination
-from typing import List, Optional, Dict, Any
 
 class QueryHelper:
     """查询辅助类"""

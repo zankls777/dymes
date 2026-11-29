@@ -297,28 +297,34 @@ def save_upload(records, file_name, file_type, fallback_date=None, fallback_cate
         rdate = rec.get("date") or fallback_date or _dt.date.today().strftime("%Y-%m-%d")
         rcat = rec.get("category") or fallback_category
         try:
-            row = DataRecord(
-                batch_id=batch.id,
-                record_date=rdate,
-                category=rcat,
-                record_key=(rec.get("key") or "")[:200],
-                keys_json=json.dumps(rec["keys"], ensure_ascii=False),
-                values_json=json.dumps(rec["values"], ensure_ascii=False),
-                source_file=file_name,
-                row_no=rec.get("row_no"),
-                uploaded_at=now,
-            )
-            db.session.add(row)
-            inserted += 1
-            if inserted % BATCH_FLUSH_SIZE == 0:
+            # 用 SAVEPOINT 包裹单行并立即 flush：失败行回滚到保存点，不污染会话与其他行
+            with db.session.begin_nested():
+                row = DataRecord(
+                    batch_id=batch.id,
+                    record_date=rdate,
+                    category=rcat,
+                    record_key=(rec.get("key") or "")[:200],
+                    keys_json=json.dumps(rec["keys"], ensure_ascii=False),
+                    values_json=json.dumps(rec["values"], ensure_ascii=False),
+                    source_file=file_name,
+                    row_no=rec.get("row_no"),
+                    uploaded_at=now,
+                )
+                db.session.add(row)
                 db.session.flush()
+            inserted += 1
         except Exception as e:
             error_lines.append(f"行{rec.get('row_no')} 入库失败: {e}")
             batch.error_count += 1
 
     batch.row_count = inserted
     batch.status = "partial" if error_lines else "success" if inserted else "failed"
-    db.session.commit()
+    try:
+        db.session.commit()
+    except Exception:
+        # 提交失败必须回滚，避免会话处于不一致状态影响后续请求
+        db.session.rollback()
+        raise
     return batch, error_lines
 
 

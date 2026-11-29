@@ -14,31 +14,6 @@ from utils.permission_utils import (
 from query_cache import query_cache_manager
 
 # 数据库错误处理装饰器
-def handle_db_errors(func):
-    """数据库操作错误处理装饰器"""
-    def wrapper(*args, **kwargs):
-        try:
-            return func(*args, **kwargs)
-        except Exception as e:
-            current_app.logger.error(f"数据库操作错误 in {func.__name__}: {str(e)}", exc_info=True)
-            current_app.logger.error(f"请求信息: {request.method} {request.url}")
-            current_app.logger.error(f"用户ID: {session.get('user_id', 'Unknown')}")
-            
-            # 回滚数据库事务
-            try:
-                db.session.rollback()
-                current_app.logger.info("数据库事务已回滚")
-            except Exception as rollback_error:
-                current_app.logger.error(f"数据库回滚失败: {str(rollback_error)}")
-            
-            # 根据请求类型返回适当的错误响应
-            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-                return jsonify({'success': False, 'message': '数据库操作失败，请重试'}), 500
-            else:
-                flash('数据库操作失败，请重试', 'error')
-                return redirect(url_for('main.index'))
-    wrapper.__name__ = func.__name__
-    return wrapper
 try:
     from utils.operation_logger import (
         log_file_upload, log_batch_file_upload, log_file_delete, log_batch_file_delete, log_file_download,
@@ -99,7 +74,6 @@ from models.defective_login import DefectiveLogin, DEFECTIVE_REASONS
 from utils.time_utils import get_utc8_time, format_utc8_time
 from models.operation_log import OperationLog
 import os
-from pathlib import Path
 import re
 import math
 import pandas as pd
@@ -176,10 +150,9 @@ from openpyxl import load_workbook
 import tempfile
 import traceback
 import json
-from openpyxl.utils.dataframe import dataframe_to_rows
 from openpyxl.utils import get_column_letter
 import logging
-import hashlib
+from utils.pagination import parse_page_per_page
 
 main_bp = Blueprint('main', __name__)
 
@@ -619,12 +592,17 @@ def list_uploaded_files():
             session['user_id'], ['can_file_management', 'can_file_comparison']):
         return jsonify({'success': False, 'error': '您没有查看文件列表的权限'}), 403
     try:
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 10, type=int)
+        page, per_page = parse_page_per_page(default_per_page=10)
         search = request.args.get('search', '', type=str).strip()
         ftype = request.args.get('type', '', type=str).strip()
         eo = request.args.get('eo', '', type=str).strip()
         vehicle_type = request.args.get('vehicle_type', '', type=str).strip()
+
+        # 列表缓存：相同筛选+分页参数命中则直接返回；写操作会主动失效，TTL 仅兜底
+        _files_cache_key = f'files:list:{page}|{per_page}|{search}|{ftype}|{eo}|{vehicle_type}'
+        _files_cached = query_cache_manager.get_list_cache(_files_cache_key)
+        if _files_cached is not None:
+            return jsonify(_files_cached)
 
         query = FileInfo.query.order_by(FileInfo.upload_time.desc())
         if search:
@@ -651,7 +629,7 @@ def list_uploaded_files():
             'frozen_reason': f.frozen_reason or '',
         } for f in pagination.items]
 
-        return jsonify({
+        result = {
             'success': True,
             'items': items,
             'pagination': {
@@ -660,7 +638,9 @@ def list_uploaded_files():
                 'total_pages': pagination.pages,
                 'total_items': pagination.total,
             }
-        })
+        }
+        query_cache_manager.set_list_cache(_files_cache_key, result, ttl=120)
+        return jsonify(result)
     except Exception as e:
         current_app.logger.error(f"列出文件失败: {str(e)}")
         return jsonify({'success': False, 'error': '获取文件列表失败'}), 500
@@ -921,17 +901,6 @@ def prefetch_key_rows(pairs, model):
     return result
 
 
-def fetch_sublist_for_part(sub_pno):
-    """品番级只读查询 SubList：该品番存在任意活跃 EO 版本时仅返回活跃行；
-    全部版本均冻结时才返回冻结行兜底（避免同品番多版本双计数）。
-    返回 (rows, is_frozen)。
-    """
-    from models.sub_list import SubList
-    rows = SubList.query.filter(
-        SubList.SubPno == sub_pno, SubList.deleted == False).all()
-    return _active_priority_rows(rows)
-
-
 def fetch_usagelist_for_part(sub_pno):
     """品番级只读查询 UsageList：活跃优先，全冻结才兜底。返回 (rows, is_frozen)。"""
     from models.usage_list import UsageList
@@ -1108,9 +1077,14 @@ def api_list_frozen_files():
     try:
         from models.file_info import FileInfo
         
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 50, type=int)
-        
+        page, per_page = parse_page_per_page(default_per_page=50)
+
+        # 列表缓存：写操作（冻结/解冻）会主动失效，TTL 仅兜底
+        _frozen_cache_key = f'files:frozen:{page}|{per_page}'
+        _frozen_cached = query_cache_manager.get_list_cache(_frozen_cache_key)
+        if _frozen_cached is not None:
+            return jsonify(_frozen_cached)
+
         query = FileInfo.query.filter(FileInfo.is_frozen == True).order_by(FileInfo.frozen_at.desc())
         
         frozen_files = query.paginate(page=page, per_page=per_page, error_out=False)
@@ -1121,13 +1095,15 @@ def api_list_frozen_files():
             item['frozen_by_name'] = f.freezer.username if f.freezer else None
             files_data.append(item)
         
-        return jsonify({
+        result = {
             'success': True,
             'files': files_data,
             'total': frozen_files.total,
             'pages': frozen_files.pages,
             'current_page': page
-        })
+        }
+        query_cache_manager.set_list_cache(_frozen_cache_key, result, ttl=120)
+        return jsonify(result)
     except Exception as e:
         current_app.logger.error(f'获取冻结文件列表失败: {str(e)}')
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -1579,8 +1555,8 @@ def api_file_compare():
                             v = (v or '').strip()
                             if v:
                                 return v
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
                 return ''
 
             def _normalize_setcode(val: str) -> str:
@@ -1615,8 +1591,8 @@ def api_file_compare():
                 if target_subpno:
                     try:
                         dfx = dfx[dfx['SubPno'] == target_subpno]
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug('操作异常已降级处理: %s', e)
                 merged_set = set()
                 merged_to_row = {}
                 # to_dict('records') 替代 iterrows，减少逐行 Series 构造开销
@@ -1773,8 +1749,8 @@ def api_rw_comparison_upload():
             # 删除临时文件
             try:
                 os.unlink(tmp_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
     
     except Exception as e:
         current_app.logger.error(f"RW对比上传失败: {str(e)}")
@@ -1956,34 +1932,6 @@ def api_rw_comparison_manual_add():
         current_app.logger.error(f"手动添加RW对比数据失败: {str(e)}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
-
-def highlight_string_differences(cell1, cell2):
-    """
-    比较两个字符串并标记字符级差异
-    对于Excel单元格，我们将修改它们的富文本格式
-    """
-    from openpyxl.styles import Font
-    from openpyxl.cell.text import InlinePatternFill
-    
-    text1 = str(cell1.value) if cell1.value is not None else ""
-    text2 = str(cell2.value) if cell2.value is not None else ""
-    
-    # 如果两个字符串相同，不需要标记
-    if text1 == text2:
-        return
-    
-    # 简单的字符级差异标记
-    # 注意：openpyxl不直接支持富文本中的字符级背景色
-    # 我们使用字体颜色来标记差异
-    
-    # 为两个单元格设置默认字体
-    default_font = Font(color="FF000000")  # 黑色
-    diff_font = Font(color="FFFF0000")  # 红色
-    
-    # 这里我们使用一种简化的方法：如果两个单元格内容不同，就将它们标记为红色
-    # 由于openpyxl的限制，我们无法实现真正的字符级差异标记
-    cell1.font = diff_font
-    cell2.font = diff_font
 
 @main_bp.route('/api/rw_comparison/download')
 def api_rw_comparison_download():
@@ -2631,8 +2579,7 @@ def vehicle_types():
             return forbidden_page('您没有车种管理页面的访问权限')
     
     # 获取分页参数
-    page = request.args.get('page', 1, type=int)
-    per_page = request.args.get('per_page', 20, type=int)  # 默认每页20条
+    page, per_page = parse_page_per_page(default_per_page=20)  # 默认每页20条
     
     # 获取车种数据（分页）
     from models.vehicle_type import VehicleType
@@ -2675,8 +2622,7 @@ def products():
         FinishedProductModel = FinishedProduct
         
         # 获取查询参数
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 10, type=int)
+        page, per_page = parse_page_per_page(default_per_page=10)
         vehicle_name = request.args.get('vehicle_name', '').strip()
         part_number = request.args.get('part_number', '').strip()
         lot_number = request.args.get('lot_number', '').strip()
@@ -2989,8 +2935,8 @@ def invest_tidy():
             from invest_summary_engine import upload_calendar, available_months
             calendar_data = upload_calendar()
             months = available_months()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug('操作异常已降级处理: %s', e)
     # 页面下方展示已上传入库文件列表：优先会话内本次上传，否则从数据库长期数据读取
     prev = session.get('invest_result') or []
     if isinstance(prev, dict):   # 兼容旧的单文件字典结构
@@ -3680,8 +3626,8 @@ def data_management():
         from auto_backup_service import load_config, load_history
         backup_config = load_config()
         backup_history = load_history()
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug('操作异常已降级处理: %s', e)
     return render_template('data_management.html', categories=categories,
                            backup_config=backup_config,
                            backup_history=backup_history)
@@ -5038,8 +4984,8 @@ def wire_lot_login_upload():
             try:
                 existing = {r[0] for r in db.session.query(LotLoginInfo.lot_no).filter(
                     LotLoginInfo.lot_no.in_(lot_nos)).all()}
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
 
         imported = 0
         duplicates = 0
@@ -5408,8 +5354,8 @@ def _wire_sublist_circuit_rows(part, eo, circuit):
     try:
         if (part.lower(), eo.lower()) not in _get_file_resource_pairs_set():
             return []
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug('操作异常已降级处理: %s', e)
     # 组合在 file_info 中存在但活跃精确查询无果：
     # 用 base_any（仅 deleted=0，走索引 ~1ms）判断精确键是否存在，
     # 避免 base_active（含 is_frozen=0）触发全表扫描（~400ms）
@@ -5863,8 +5809,8 @@ def _wire_drawing_circuits(part, eo, set_code, limit=200):
         try:
             if (part.lower(), eo.lower()) not in _get_file_resource_pairs_set():
                 return []
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug('操作异常已降级处理: %s', e)
         part_eo_exists = db.session.query(
             exists().where(SubList.SubPno == part, SubList.EoKsc == eo, *base_any)
         ).scalar()
@@ -6021,7 +5967,11 @@ def _wire_ensure_snapshot(lot_no, circuit_no, lot_info_map=None, commit=True,
             return existing
     if not (part and eo):
         if commit:
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                raise
         return []
     # 负缓存：近期已确认资料库中确无此回路时，短时间内不再重查
     import time
@@ -6029,7 +5979,11 @@ def _wire_ensure_snapshot(lot_no, circuit_no, lot_info_map=None, commit=True,
     neg_expire = _wire_heal_neg_cache.get(neg_key)
     if not force_refresh and neg_expire and neg_expire > time.time():
         if commit:
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                raise
         return []
     # 注意：本函数在 batch_save 的循环内被调用，此时必须复用外层事务，
     # 不能在此处 commit（否则会把外层尚未写完的批次提前提交，导致保存失败后无法回滚）。
@@ -6039,7 +5993,11 @@ def _wire_ensure_snapshot(lot_no, circuit_no, lot_info_map=None, commit=True,
     else:
         _wire_heal_neg_cache[neg_key] = time.time() + WIRE_HEAL_NEG_TTL
     if commit:
-        db.session.commit()
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
     return _wire_snapshot_dicts(lot_no, circuit_no)
 
 
@@ -7873,7 +7831,11 @@ def _wire_return_cascade_siblings(lot_no, circuit_no, uid, op_name, lot_info=Non
             created_by=uid, created_by_name=op_name))
         added += 1
     if added:
-        db.session.commit()
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
     return added
 
 
@@ -8270,8 +8232,8 @@ def tape_calculator_upload():
             # 删除临时文件
             try:
                 os.unlink(tmp_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
     
     except Exception as e:
         current_app.logger.error(f"胶带换算上传失败: {str(e)}")
@@ -8506,8 +8468,8 @@ def tube_calculator_upload():
             # 删除临时文件
             try:
                 os.unlink(tmp_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
     
     except Exception as e:
         current_app.logger.error(f"管换算上传失败: {str(e)}")
@@ -8851,8 +8813,8 @@ def sheet_calculator_upload():
             # 删除临时文件
             try:
                 os.unlink(tmp_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
     
     except Exception as e:
         current_app.logger.error(f"皮子换算上传失败: {str(e)}")
@@ -9190,6 +9152,7 @@ def add_vehicle_type():
         db.session.add(vehicle)
 
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         
         try:
             from utils.operation_logger import log_action
@@ -9262,6 +9225,7 @@ def resolve_single_vehicle_conflict():
         db.session.add(vehicle)
 
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         
         return jsonify({'success': True})
     except Exception as e:
@@ -9430,8 +9394,8 @@ def batch_add_vehicle_types():
             db.session.add(vehicle)
         
 
-        
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         return jsonify({'success': True})
     except Exception as e:
 
@@ -9597,6 +9561,7 @@ def resolve_excel_duplicates():
         VehicleType.query.delete()
 
         db.session.commit()  # 确保清空操作完成
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         
         # 收集所有要插入的车辆数据
         vehicles_to_insert = []
@@ -9710,7 +9675,6 @@ def resolve_excel_duplicates():
             current_app.logger.info(f"处理用户选择的 {len(processed_choices)} 条数据")
                 
 
-        
         # 一次性插入所有车辆数据
         current_app.logger.info(f"准备插入 {len(vehicles_to_insert)} 条车辆数据")
         for vehicle in vehicles_to_insert:
@@ -9719,8 +9683,8 @@ def resolve_excel_duplicates():
             db.session.add(vehicle)
         
 
-        
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         
         # 计算总导入数量
         total_imported = len(vehicles_to_insert)
@@ -9834,8 +9798,8 @@ def resolve_batch_vehicle_conflicts():
             db.session.add(vehicle)
         
 
-        
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         return jsonify({'success': True})
     except Exception as e:
 
@@ -10184,6 +10148,7 @@ def upload_vehicle_types_excel():
                 VehicleType.query.delete()
 
                 db.session.commit()  # 确保清空操作完成
+                query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
                 
                 # 处理所有Excel数据
                 processed_part_numbers = set()
@@ -10234,8 +10199,8 @@ def upload_vehicle_types_excel():
                     db.session.add(vehicle)
                 
 
-                
                 db.session.commit()
+                query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
                 
                 # 记录文件上传操作日志
                 try:
@@ -10294,8 +10259,8 @@ def resolve_vehicle_conflicts():
             pass
         
 
-        
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         return jsonify({'success': True})
     except Exception as e:
 
@@ -10402,7 +10367,6 @@ def update_vehicle_type(vehicle_id):
         vehicle.update_time = datetime.utcnow()
         
 
-        
         db.session.commit()
         try:
             from utils.operation_logger import log_action
@@ -10439,7 +10403,6 @@ def delete_vehicle_type(vehicle_id):
         vehicle_id_for_log = vehicle.id
 
 
-        
         db.session.delete(vehicle)
 
         db.session.commit()
@@ -10506,8 +10469,8 @@ def get_headers():
             finally:
                 try:
                     os.unlink(tmp_path)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
 
         # 处理每个文件（仅前两个）
         for file in files:
@@ -11134,8 +11097,8 @@ def login():
                 current_app.logger.warning(f"用户 {username} 账号已被禁用，拒绝登录")
                 try:
                     log_login(username, False)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
                 if request.is_json:
                     return jsonify({'message': '该账号已被禁用，请联系管理员'}), 403
                 flash('该账号已被禁用，请联系管理员', 'danger')
@@ -11148,8 +11111,8 @@ def login():
             # 失败则跳过（旧版本无此方法），不影响正常登录。
             try:
                 session.regenerate()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
             # 登录成功：清零该标识的失败计数与锁定状态
             record_success(_identifier)
             # 登录成功，设置会话
@@ -11281,7 +11244,11 @@ def user_management():
 
                 db.session.add(new_user)
 
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    raise
 
                 # 新用户默认不授予任何功能权限：仅在管理员显式分配后才可见业务页面
 
@@ -11310,7 +11277,11 @@ def user_management():
                 if hasattr(user, 'update_time'):
                     user.update_time = datetime.now()
 
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    raise
                 # current_app.logger.info(f"密码已更新，新密码哈希: {user.password[:20]}...")
                 try:
                     from utils.operation_logger import log_action
@@ -11378,8 +11349,8 @@ def user_management():
                     try:
                         from utils.rbac_service import invalidate_user_permission_cache
                         invalidate_user_permission_cache(user_id)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug('操作异常已降级处理: %s', e)
                     try:
                         from utils.operation_logger import log_action
                         from models.operation_log import OperationType, TargetType
@@ -11410,14 +11381,18 @@ def user_management():
                 user.is_active = enable
                 user.updated_by = session.get('user_id')
                 user.update_time = datetime.now()
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    raise
                 # 权限缓存与账号状态相关，禁用后立即失效
                 query_cache_manager.invalidate_user_cache(user_id)
                 try:
                     from utils.rbac_service import invalidate_user_permission_cache
                     invalidate_user_permission_cache(user_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
                 try:
                     from utils.operation_logger import log_action
                     from models.operation_log import OperationType, TargetType
@@ -11446,7 +11421,11 @@ def user_management():
                 if hasattr(user, 'update_time'):
                     user.update_time = datetime.now()
 
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    raise
                 try:
                     from utils.operation_logger import log_action
                     from models.operation_log import OperationType, TargetType
@@ -11467,13 +11446,17 @@ def user_management():
                                    {'uid': user_id})
                 db.session.execute(_sql_text("DELETE FROM user_permission_override WHERE user_id = :uid"),
                                    {'uid': user_id})
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    raise
                 query_cache_manager.invalidate_user_cache(user_id)
                 try:
                     from utils.rbac_service import invalidate_user_permission_cache
                     invalidate_user_permission_cache(user_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
                 admin_user = db.session.get(UserInfo, session['user_id'])
                 current_app.logger.info(f"用户 {admin_user.username} 清除了用户 {user.username} 的所有权限")
                 try:
@@ -11502,7 +11485,11 @@ def user_management():
                 current_user_id = session.get('user_id')
                 user.updated_by = current_user_id
                 user.update_time = datetime.now()
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    raise
                 # RBAC 为唯一权威来源：勾选的置 allow，未勾选的置 deny
                 try:
                     from utils.rbac_service import (sync_overrides_from_selected,
@@ -11707,42 +11694,6 @@ def refresh_session_permissions():
 
 
 # 权限检查装饰器
-def require_permission(permission_name):
-    def decorator(f):
-        @wraps(f)
-        def decorated_function(*args, **kwargs):  # 修复参数错误
-            if 'user_id' not in session:
-                flash('请先登录', 'error')
-                return redirect(url_for('main.login', next=request.url))
-
-            user_id = session['user_id']
-            user = db.session.get(UserInfo, user_id)
-
-            # 管理员拥有所有权限
-            if user and user.is_admin:
-                return f(*args, **kwargs)
-
-            permission = get_effective_permission_view(user_id)
-
-            # 检查所需权限
-            if permission_name == 'upload' and not permission.can_upload:
-                flash('您没有上传文件的权限', 'error')
-                return redirect(url_for('main.file_management'))
-            elif permission_name == 'delete' and not permission.can_delete:
-                flash('您没有删除文件的权限', 'error')
-                return redirect(url_for('main.file_management'))
-            elif permission_name == 'batch_delete' and not permission.can_batch_delete:
-                flash('您没有批量删除文件的权限', 'error')
-                return redirect(url_for('main.file_management'))
-            elif permission_name == 'user_management' and not permission.can_page:
-                flash('您没有访问用户管理页面的权限', 'error')
-                return redirect(url_for('main.file_management'))
-
-            return f(*args, **kwargs)
-
-        return decorated_function
-
-    return decorator
 
 
 # 菜单管理页面路由
@@ -12152,7 +12103,7 @@ def file_management():
     # 分页参数初始化
     per_page = request.args.get('per_page', 10, type=int)
     per_page = max(5, min(per_page, 1000))  # 限制每页显示数量在5-1000之间
-    page = request.args.get('page', 1, type=int)
+    page = max(1, request.args.get('page', 1, type=int) or 1)
     page = max(1, page)  # 页码最小为1
 
     try:
@@ -12214,8 +12165,8 @@ def file_management():
                         FileInfo.filename.in_(all_secure_names)
                     ).all()
                     existing_filenames = {r[0] for r in existing_records}
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
                         
             # 跳过已存在的文件
             valid_files = []
@@ -12299,8 +12250,8 @@ def file_management():
                             ).first()
                         if existed:
                             is_duplicate = True
-                    except Exception:
-                        pass  # 查询失败不阻塞上传
+                    except Exception as e:
+                        logger.debug('操作异常已降级处理: %s', e)  # 查询失败不阻塞上传
                 if is_duplicate:
                     duplicate_files.append({'name': file.filename, 'reason': '首行品番+EO 与已存在数据相同'})
                     try:
@@ -12389,16 +12340,16 @@ def file_management():
                     current_app.logger.error(f'提交会话失败: {commit_err}')
                     try:
                         db.session.rollback()
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug('操作异常已降级处理: %s', e)
 
             # 完成后更新开始日志为完成（若有）
             try:
                 if start_log_id:
                     from utils.operation_logger import log_batch_file_upload_finalize
                     log_batch_file_upload_finalize(start_log_id, success_files, len(success_files))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
 
             # AJAX支持：若为异步请求，直接返回JSON汇总，不设置flash消息
             if is_ajax_upload:
@@ -12755,7 +12706,7 @@ def delete_file(file_id):
 
 
 # 导入查询缓存模块
-from query_cache import query_cache_manager, optimize_query_for_sqlite, build_paginated_response
+from query_cache import query_cache_manager
 
 # 子列表搜索路由
 @main_bp.route('/sub_list', methods=['GET', 'POST'])
@@ -12785,7 +12736,7 @@ def sub_list():
     # 分页处理
     per_page = request.args.get('per_page', 10, type=int)
     per_page = max(5, min(per_page, 100))
-    page = request.args.get('page', 1, type=int)
+    page = max(1, request.args.get('page', 1, type=int) or 1)
     page = max(1, page)
     
     # 生成缓存键
@@ -12990,7 +12941,7 @@ def usage_list():
     # 分页处理
     per_page = request.args.get('per_page', 10, type=int)
     per_page = max(5, min(per_page, 100))
-    page = request.args.get('page', 1, type=int)
+    page = max(1, request.args.get('page', 1, type=int) or 1)
     page = max(1, page)
     
     # 生成缓存键
@@ -13290,8 +13241,8 @@ def _get_count_connection():
         con.execute('PRAGMA cache_size=-32768')
         con.execute(f'PRAGMA mmap_size={max(mmap_bytes, 512 * 1024 ** 2)}')
         con.execute('PRAGMA busy_timeout=30000')
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug('操作异常已降级处理: %s', e)
     _count_conn = con
     return con
 
@@ -13313,8 +13264,8 @@ def _run_bounded(sql, binds, budget_ms, fetch_all):
             timed_out['flag'] = True
             try:
                 con.interrupt()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
 
         timer = threading.Timer(max(0.05, budget_ms / 1000.0), _abort)
         timer.daemon = True
@@ -13829,8 +13780,8 @@ def write_file_data(file_type, records, base_name):
             if is_mysql:
                 db.session.execute(sa_text('SET UNIQUE_CHECKS=1'))
                 db.session.execute(sa_text('SET FOREIGN_KEY_CHECKS=1'))
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug('操作异常已降级处理: %s', e)
 
 
 def process_file(file_path, file_type, do_commit=True):
@@ -13846,8 +13797,8 @@ def process_file(file_path, file_type, do_commit=True):
                 first = records[0]
                 first_subpno = str(first.get('SubPno') or '').strip() or None
                 first_eo = str(first.get('EoKsc') or '').strip() or None
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug('操作异常已降级处理: %s', e)
         if do_commit:
             db.session.commit()
         return True, None, first_subpno, first_eo
@@ -13859,13 +13810,6 @@ def process_file(file_path, file_type, do_commit=True):
 
 
 # 辅助函数：验证SubList字段
-def validate_sub_list_columns(df):
-    required = {
-        'SubPno', 'EoKsc', 'GroupNo', 'GroupOrder', 'SetCode', 'CutCode',
-        'Circuit', 'Wire', 'WireCode', 'Color', 'SQ', 'Length_Cut'
-    }
-    if not required.issubset(set(df.columns)):
-        raise ValueError(f'缺少必要字段: {required - set(df.columns)}')
 
 
 def validate_sub_list_headers(headers):
@@ -13878,10 +13822,6 @@ def validate_sub_list_headers(headers):
 
 
 # 辅助函数：验证UsageList字段
-def validate_usage_list_columns(df):
-    required = {'SubPno', 'EoKsc', 'Comp_Kind', 'Detail_Kind', 'KscPno', 'Part_Name'}
-    if not required.issubset(set(df.columns)):
-        raise ValueError(f'缺少必要字段: {required - set(df.columns)}')
 
 
 def validate_usage_list_headers(headers):
@@ -14381,8 +14321,8 @@ def usagelist_download():
                         insert_idx = sub_idx
                 cols.insert(insert_idx if insert_idx <= len(cols) else len(cols), 'VehicleType')
             columns_to_export = cols
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug('操作异常已降级处理: %s', e)
 
         # 本地化列名处理
         display_columns = columns_to_export.copy()
@@ -14390,8 +14330,8 @@ def usagelist_download():
             if 'VehicleType' in display_columns:
                 vehicle_type_idx = display_columns.index('VehicleType')
                 display_columns[vehicle_type_idx] = '车种'
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug('操作异常已降级处理: %s', e)
 
         if format_type == 'excel':
             current_app.logger.info('开始生成Excel文件（优化版本）')
@@ -14667,6 +14607,7 @@ def batch_delete_files():
 
         # 提交事务
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
 
         # 验证删除结果
         remaining_count = FileInfo.query.filter(FileInfo.id.in_(file_ids)).count()
@@ -14816,6 +14757,7 @@ def batch_delete_files_by_filename():
 
         # 提交事务
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
 
         # 验证删除结果
         remaining_count = FileInfo.query.filter(FileInfo.filename.in_(delete_filenames)).count()
@@ -14901,6 +14843,7 @@ def batch_delete_vehicle_types():
         # 提交事务
 
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         
         deleted_count = len(vehicles_to_delete)
         current_app.logger.info(f"成功批量删除 {deleted_count} 个车种")
@@ -15015,6 +14958,7 @@ def add_finished_product():
         
         db.session.add(new_product)
         db.session.commit()
+        query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
         
         current_app.logger.info(f"成功添加成品: {vehicle_name} - {part_number} - {lot_number}")
         # 操作记录：添加成品（带字段明细）
@@ -15240,6 +15184,7 @@ def batch_add_finished_products():
         # 提交事务
         if success_count > 0:
             db.session.commit()
+            query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
             current_app.logger.info(f"批量添加成品成功: {success_count} 条，失败: {failed_count} 条")
             # 操作记录：批量添加成品（写入明细）
             try:
@@ -15343,12 +15288,18 @@ def get_finished_products():
         FinishedProductModel = get_finished_product_model()
         
         # 获取查询参数
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 10, type=int)
+        page, per_page = parse_page_per_page(default_per_page=10)
         vehicle_name = request.args.get('vehicle_name', '').strip()
         part_number = request.args.get('part_number', '').strip()
         lot_number = request.args.get('lot_number', '').strip()
-        
+
+        # 列表缓存：相同筛选+分页参数命中则直接返回；写操作会主动失效，TTL 仅兜底
+        _fp_cache_key = (f'finished_products:list:{page}|{per_page}|'
+                         f'{vehicle_name}|{part_number}|{lot_number}')
+        _fp_cached = query_cache_manager.get_list_cache(_fp_cache_key)
+        if _fp_cached is not None:
+            return jsonify(_fp_cached)
+
         # 构建查询，使用joinedload预先加载creator和modifier关系
         from sqlalchemy.orm import joinedload
         query = db.session.query(FinishedProductModel).options(
@@ -15376,7 +15327,7 @@ def get_finished_products():
         for product in pagination.items:
             products.append(product.to_dict())
         
-        return jsonify({
+        result = {
             'success': True,
             'data': products,
             'pagination': {
@@ -15387,8 +15338,10 @@ def get_finished_products():
                 'has_prev': pagination.has_prev,
                 'has_next': pagination.has_next
             }
-        })
-        
+        }
+        query_cache_manager.set_list_cache(_fp_cache_key, result, ttl=120)
+        return jsonify(result)
+
     except Exception as e:
         current_app.logger.error(f"获取成品列表失败: {str(e)}")
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -15984,7 +15937,6 @@ def update_finished_product(product_id):
         product.update_time = datetime.now()
         
 
-        
         db.session.commit()
         # 操作记录：更新成品（带字段明细）
         try:
@@ -16796,6 +16748,7 @@ def resolve_finished_products_conflicts():
         total_count = updated_count + inserted_count
         if total_count > 0:
             db.session.commit()
+            query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
             current_app.logger.info(f"冲突解决后导入成品成功: 选择数据 {total_count} 条")
         
         # 清理session中的Excel数据，避免刷新后仍然看到之前的待处理数据
@@ -16912,6 +16865,7 @@ def overwrite_finished_products_import():
         # 提交事务
         if success_count > 0:
             db.session.commit()
+            query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
             current_app.logger.info(f"覆盖导入成品成功: {success_count} 条")
             
             # 记录Excel导入操作日志（覆盖导入），带明细
@@ -16982,8 +16936,8 @@ def import_valid_data_only():
         # 全量替换：清空后导入有效数据
         try:
             db.session.query(FinishedProductModel).delete(synchronize_session=False)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug('操作异常已降级处理: %s', e)
         # 导入有效数据
         for excel_data_item in valid_data:
             try:
@@ -17015,6 +16969,7 @@ def import_valid_data_only():
         # 提交事务
         if success_count > 0:
             db.session.commit()
+            query_cache_manager.invalidate_list_cache()  # 数据变更后失效列表/计数缓存，避免脏读
             current_app.logger.info(f"只导入有效数据成功: {success_count} 条")
             # 记录Excel导入操作日志（只导入有效数据），带明细
             try:
@@ -17215,8 +17170,8 @@ def update_material_summary():
         has_error = bool(_material_update_state.get('error'))
         if _material_update_state.get('running') and (force or has_error or too_long):
             _material_update_state.update({'running': False})
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug('操作异常已降级处理: %s', e)
 
     if _material_update_state.get('running'):
         return jsonify({'success': False, 'error': '已有更新任务在执行中'}), 409
@@ -17607,10 +17562,9 @@ def get_material_summary_list():
         from models.material_summary import MaterialSummary
         
         MaterialSummaryModel = MaterialSummary
-        
+
         # 获取查询参数
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 20, type=int)
+        page, per_page = parse_page_per_page(default_per_page=20)
         # 服务器端分页兜底，防止一次性返回过多数据
         if per_page is None or per_page <= 0:
             per_page = 10
@@ -17619,7 +17573,14 @@ def get_material_summary_list():
         sub_pno = request.args.get('sub_pno', '').strip()
         quantity_min = request.args.get('quantity_min', '').strip()
         quantity_max = request.args.get('quantity_max', '').strip()
-        
+
+        # 列表缓存：相同筛选+分页参数命中则直接返回；写操作会主动失效，TTL 仅兜底
+        _ms_cache_key = (f'material_summary:list:{vehicle_name}|{sub_pno}|'
+                         f'{quantity_min}|{quantity_max}|{page}|{per_page}')
+        _ms_cached = query_cache_manager.get_list_cache(_ms_cache_key)
+        if _ms_cached is not None:
+            return jsonify(_ms_cached)
+
         # 构建查询
         query = MaterialSummaryModel.query
         
@@ -17647,8 +17608,8 @@ def get_material_summary_list():
         
         # 转换为字典格式
         materials = [material.to_dict() for material in pagination.items]
-        
-        return jsonify({
+
+        result = {
             'success': True,
             'data': {
                 'materials': materials,
@@ -17661,7 +17622,9 @@ def get_material_summary_list():
                     'has_next': pagination.has_next
                 }
             }
-        })
+        }
+        query_cache_manager.set_list_cache(_ms_cache_key, result, ttl=120)
+        return jsonify(result)
         
     except Exception as e:
         current_app.logger.error(f"获取资材量汇总列表失败: {str(e)}")
@@ -19083,8 +19046,8 @@ def api_file_compare_multi_download():
             for _, p in excel_files:
                 try:
                     os.unlink(p)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
 
             # 发送ZIP（读入内存后删除临时文件，避免提前删除导致客户端下载失败）
             from io import BytesIO
@@ -19092,8 +19055,8 @@ def api_file_compare_multi_download():
                 zip_bytes = f.read()
             try:
                 os.unlink(zip_tmp_path)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
             # 添加日期时间戳
             from datetime import datetime
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -19139,8 +19102,8 @@ def api_file_compare_multi_download():
                             col_max[c-1] = len(val)
                 for i, m in enumerate(col_max, start=1):
                     ws.column_dimensions[_gcl(i)].width = min(max(m + 2, 10), 60)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
 
             tmp = tempfile.NamedTemporaryFile(delete=False, suffix='.xlsx')
             wb.save(tmp.name)
@@ -19150,8 +19113,8 @@ def api_file_compare_multi_download():
                 data_bytes = f.read()
             try:
                 os.unlink(tmp.name)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
             # 添加日期时间戳
             from datetime import datetime
             timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -19561,8 +19524,7 @@ def api_operation_logs():
     
     try:
         # 获取查询参数
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 25, type=int)
+        page, per_page = parse_page_per_page(default_per_page=25)
         operation_type = request.args.get('operation_type', '')
         user_id = request.args.get('user_id', '')
         start_date = request.args.get('start_date', '')
@@ -19577,8 +19539,8 @@ def api_operation_logs():
         if user_id:
             try:
                 query = query.filter(OperationLog.user_id == int(user_id))
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
         # 日期区间筛选（将字符串转换为 datetime）
         from datetime import datetime, time
         if start_date:
@@ -19586,15 +19548,15 @@ def api_operation_logs():
                 start_dt = datetime.strptime(start_date, '%Y-%m-%d')
                 start_dt = datetime.combine(start_dt.date(), time.min)
                 query = query.filter(OperationLog.created_at >= start_dt)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
         if end_date:
             try:
                 end_dt = datetime.strptime(end_date, '%Y-%m-%d')
                 end_dt = datetime.combine(end_dt.date(), time.max)
                 query = query.filter(OperationLog.created_at <= end_dt)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug('操作异常已降级处理: %s', e)
         
         # 按时间倒序排列
         query = query.order_by(OperationLog.created_at.desc())
@@ -19719,8 +19681,7 @@ def api_operation_log_details(log_id):
             items = [p for p in parts if p]
 
         # 查询参数：分页与关键字搜索
-        page = request.args.get('page', 1, type=int)
-        per_page = request.args.get('per_page', 50, type=int)
+        page, per_page = parse_page_per_page(default_per_page=50)
         # 对于文件上传类型，允许更大的per_page值
         if log.operation_type == 'upload_file' or '文件上传' in (log.operation_desc or ''):
             per_page = max(10, min(per_page, 10000))  # 文件上传允许最多10000条

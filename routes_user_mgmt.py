@@ -22,11 +22,11 @@ import io
 import re
 
 from flask import Blueprint, jsonify, request, session, send_file
-from sqlalchemy import or_, func
+from sqlalchemy import or_
 
 from db import db
 from models.user_info import UserInfo
-from models.rbac import UserGroup, UserPermissionOverride
+from models.rbac import UserGroup
 from utils.permission_utils import check_permission
 from utils import rbac_service
 

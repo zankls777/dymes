@@ -1,4 +1,3 @@
-from datetime import datetime
 from db import db
 from sqlalchemy import Index
 from utils.time_utils import get_utc8_time, format_utc8_time

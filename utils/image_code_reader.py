@@ -241,13 +241,6 @@ def _rotate(img, rot_name):
     return cv2.rotate(img, getattr(cv2, rot_name))
 
 
-def _ocr_all_orientations(img):
-    """对四个拍摄方向各做一次 OCR，返回 [(方向名, 行列表)]（按固定顺序）"""
-    engine = _get_ocr_engine()
-    return [(name, _run_ocr(engine, _rotate(img, rot)))
-            for name, rot in _ROTATIONS]
-
-
 def _ocr_score(lines):
     """OCR 质量打分：置信度均值为主，行数过少时降权（用于方向选优）"""
     if not lines:

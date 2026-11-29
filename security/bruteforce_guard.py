@@ -105,14 +105,3 @@ def get_remaining_attempts(identifier):
             return 0
         _purge_old(entry)
         return max(0, MAX_ATTEMPTS - len(entry['fails']))
-
-
-def requires_captcha(identifier):
-    """当前是否应要求验证码（达到 CAPTCHA_AFTER 且未被锁死）。"""
-    with _lock:
-        entry = _store.get(identifier)
-        if not entry:
-            return False
-        if entry.get('locked_until', 0) > _now():
-            return True
-        return _purge_old(entry) >= CAPTCHA_AFTER

@@ -14,6 +14,8 @@ class FileInfo(db.Model):
         Index('idx_file_info_type_eo', 'file_type', 'eo'),
         Index('idx_file_info_frozen', 'is_frozen'),  # 冻结状态索引
         Index('idx_file_info_category', 'category'),  # 存储子目录索引
+        Index('idx_file_info_upload_time', 'upload_time'),  # 列表按上传时间倒序分页
+        Index('idx_file_info_vehicle_type', 'vehicle_type'),  # 列表按车种过滤
     )
 
     id = db.Column(db.Integer, primary_key=True)

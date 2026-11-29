@@ -22,6 +22,7 @@ from flask import (
     Blueprint, request, jsonify, render_template, redirect, url_for,
     flash, session, make_response
 )
+from utils.pagination import parse_page_per_page
 
 logger = logging.getLogger(__name__)
 
@@ -314,7 +315,7 @@ def _make_list_view(key):
             return err
 
         Model = cfg['model_get']()
-        page = request.args.get('page', 1, type=int)
+        page = max(1, request.args.get('page', 1, type=int) or 1)
         per_page = min(request.args.get('per_page', 20, type=int), 200)
 
         query = _apply_filters(Model.query, Model, cfg)

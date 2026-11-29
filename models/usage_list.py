@@ -1,6 +1,5 @@
 # models/usage_list.py
 from db import db
-from datetime import datetime
 from utils.time_utils import get_utc8_time, format_utc8_time
 
 class UsageList(db.Model):

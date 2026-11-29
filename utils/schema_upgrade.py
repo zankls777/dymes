@@ -247,6 +247,12 @@ INDEX_STATEMENTS = [
     "ON sub_list(Remark1 COLLATE NOCASE) WHERE deleted=0 AND is_frozen=0",
     "CREATE INDEX IF NOT EXISTS idx_usage_list_length_nc_active "
     "ON usage_list(Length COLLATE NOCASE) WHERE deleted=0 AND is_frozen=0",
+    # file_info 列表页：按 upload_time 倒序分页 + 按 vehicle_type 过滤，
+    # 两个字段此前无索引，列表查询会全表扫描 file_info 表
+    "CREATE INDEX IF NOT EXISTS idx_file_info_upload_time "
+    "ON file_info(upload_time)",
+    "CREATE INDEX IF NOT EXISTS idx_file_info_vehicle_type "
+    "ON file_info(vehicle_type)",
 ]
 
 

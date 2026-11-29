@@ -200,53 +200,6 @@ class QueryCacheManager:
 query_cache_manager = QueryCacheManager()
 
 
-def cached_query(ttl=300, key_prefix='query'):
-    """
-    查询缓存装饰器
-    用于缓存数据库查询结果
-    """
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            # 生成缓存键
-            cache_key = f"{key_prefix}:{func.__name__}:"
-            key_data = str(args) + str(sorted(kwargs.items()))
-            cache_key += hashlib.md5(key_data.encode()).hexdigest()
-            
-            # 尝试从缓存获取
-            cached_result = query_cache_manager.get_list_cache(cache_key)
-            if cached_result is not None:
-                current_app.logger.debug(f"缓存命中: {func.__name__}")
-                return cached_result
-            
-            # 执行函数
-            result = func(*args, **kwargs)
-            
-            # 缓存结果
-            query_cache_manager.set_list_cache(cache_key, result, ttl)
-            current_app.logger.debug(f"缓存设置: {func.__name__}")
-            
-            return result
-        return wrapper
-    return decorator
-
-
-def invalidate_after_update(target='all'):
-    """
-    数据更新后使缓存失效的装饰器
-    """
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            result = func(*args, **kwargs)
-            # 使缓存失效
-            query_cache_manager.invalidate_list_cache()
-            current_app.logger.info(f"缓存已失效: {target} update")
-            return result
-        return wrapper
-    return decorator
-
-
 def optimize_query_for_sqlite(query, model, search_params, searchable_fields):
     """
     优化SQLite查询
@@ -307,18 +260,3 @@ def build_paginated_response(query, page, per_page, model, fields=None):
         'prev_num': page - 1 if page > 1 else None,
         'next_num': page + 1 if page < total_pages else None,
     }
-
-
-def serialize_items(items, model, field_names):
-    """
-    序列化查询结果
-    只返回需要的字段
-    """
-    result = []
-    for item in items:
-        row = {}
-        for field in field_names:
-            if hasattr(item, field):
-                row[field] = getattr(item, field)
-        result.append(row)
-    return result

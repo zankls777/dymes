@@ -179,17 +179,6 @@ def get_excel_config() -> ExcelImportConfig:
     return excel_config
 
 
-def update_excel_config(**kwargs) -> None:
-    """更新Excel导入配置"""
-    for key, value in kwargs.items():
-        if hasattr(excel_config, key):
-            setattr(excel_config, key, value)
-        elif key in excel_config.dedup_strategies:
-            excel_config.dedup_strategies[key]['enabled'] = value
-        elif key in excel_config.import_rules:
-            excel_config.import_rules[key] = value
-
-
 if __name__ == '__main__':
     # 测试配置
     config = get_excel_config()

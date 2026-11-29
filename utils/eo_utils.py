@@ -79,21 +79,6 @@ def compare_eo(eo1, eo2):
         return 0
 
 
-def is_newer_eo(new_eo, old_eo):
-    """
-    判断new_eo是否比old_eo更新
-    
-    Args:
-        new_eo: 新EO版本
-        old_eo: 旧EO版本
-        
-    Returns:
-        bool: new_eo是否比old_eo更新
-    """
-    result = compare_eo(new_eo, old_eo)
-    return result is not None and result > 0
-
-
 def is_older_eo(eo1, eo2):
     """
     判断eo1是否比eo2更旧
@@ -122,21 +107,3 @@ def get_sorted_eos(eo_list):
     parsed = [(parse_eo(eo), eo) for eo in eo_list]
     parsed.sort(key=lambda x: x[0] if x[0] is not None else (999, 999))
     return [eo for _, eo in parsed]
-
-
-def find_older_versions(current_eo, all_eos):
-    """
-    找出所有比current_eo更旧的EO版本
-    
-    Args:
-        current_eo: 当前EO版本
-        all_eos: 所有EO版本列表
-        
-    Returns:
-        list: 比current_eo更旧的EO列表
-    """
-    result = []
-    for eo in all_eos:
-        if eo != current_eo and is_older_eo(eo, current_eo):
-            result.append(eo)
-    return result

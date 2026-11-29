@@ -12,8 +12,6 @@
       以及 EO、车种提取函数，避免逻辑重复。
 """
 import os
-import re
-import json
 import logging
 from datetime import datetime
 

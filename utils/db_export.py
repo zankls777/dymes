@@ -331,19 +331,3 @@ def function_tables(name):
     """返回指定功能模块涉及的表名列表；模块不存在返回空列表。"""
     cfg = FUNCTION_TABLES.get(name)
     return list(cfg['tables']) if cfg else []
-
-
-def table_summary(name, db_path=None):
-    """返回功能模块各表的行数摘要，供页面提示。"""
-    from sqlalchemy import text
-    from db import db
-    tables = _valid_tables(function_tables(name), db_path)
-    result = []
-    for t in tables:
-        try:
-            cnt = db.session.execute(text(f'SELECT COUNT(*) FROM "{t}"')).scalar()
-        except Exception:
-            db.session.rollback()
-            cnt = None
-        result.append({'table': t, 'rows': cnt})
-    return result

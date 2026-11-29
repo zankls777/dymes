@@ -301,23 +301,3 @@ PERMISSION_CODES = {item['code'] for item in PERMISSION_CATALOG}
 # 页面类权限编码集合
 PAGE_PERMISSION_CODES = {item['code'] for item in PERMISSION_CATALOG
                          if item['permission_type'] == 'page'}
-
-
-def get_catalog_by_module():
-    """按模块聚合权限项，返回有序列表，供管理界面分组渲染"""
-    grouped = {}
-    for item in PERMISSION_CATALOG:
-        grouped.setdefault(item['module_key'], []).append(item)
-
-    result = []
-    for module_key, module_name, sort_order in MODULES:
-        items = grouped.get(module_key)
-        if not items:
-            continue
-        result.append({
-            'module_key': module_key,
-            'module_name': module_name,
-            'sort_order': sort_order,
-            'permissions': sorted(items, key=lambda x: x['sort_order']),
-        })
-    return result
