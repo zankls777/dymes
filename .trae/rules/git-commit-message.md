@@ -9,3 +9,4 @@ scene: git_message
 - type 必须是以下之一：feat（新功能）、fix（修复 bug）、docs（文档）、style（格式）、refactor（重构）、test（测试）、chore（构建/工具）
 - subject 必须简洁明了，不超过 50 个字符，使用祈使句，结尾不加句号。
 - 语言使用中文。
+测试脚本请单独文件夹放置，根目录不要存在大量无关脚本
