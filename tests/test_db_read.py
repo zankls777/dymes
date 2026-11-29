@@ -12,7 +12,8 @@ import os
 import time
 import statistics
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 位于 tests/ 子目录，需将项目根目录加入 sys.path 才能导入 app_factory/models
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app_factory import create_app, db
 from models.file_info import FileInfo

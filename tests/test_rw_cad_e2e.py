@@ -1,11 +1,48 @@
-"""RW图纸产出 端到端测试：多选上传 → 批量生成 → 下载。"""
-import requests
-import re
+"""RW图纸产出 端到端测试：多选上传 → 批量生成 → 下载。
 
-BASE = 'http://127.0.0.1:5004'
-DIFF = r'F:\TA\bom3\template\RW对比差异_918G0-R0050_c5_vs_918G8-R0650_c5_20260928_081454.xlsx'
-DXF_RW = r'F:\TA\bom3\tmp_dxf\274360.29_918G8-R0650.dxf'
-DXF_BASE = r'F:\TA\bom3\tmp_dxf\274360.29_918G0-R0050.dxf'
+运行前提：本机已启动服务（默认 http://127.0.0.1:5004）；
+测试文件位于项目 template/ 与 tmp_dxf/ 目录下（不存在时脚本会提前退出）。
+"""
+import os
+import re
+import sys
+
+import requests
+
+# 位于 tests/ 子目录，项目根目录用于拼接测试文件路径
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+BASE = os.environ.get('BOM3_BASE_URL', 'http://127.0.0.1:5004').rstrip('/')
+DIFF = os.path.join(PROJECT_ROOT, 'template',
+                    'RW对比差异_918G0-R0050_c5_vs_918G8-R0650_c5_20260928_081454.xlsx')
+DXF_RW = os.path.join(PROJECT_ROOT, 'tmp_dxf', '274360.29_918G8-R0650.dxf')
+DXF_BASE = os.path.join(PROJECT_ROOT, 'tmp_dxf', '274360.29_918G0-R0050.dxf')
+
+
+def load_admin_password():
+    """读取管理员密码：优先环境变量 BOM3_ADMIN_PASSWORD，其次 instance/admin_initial_password.txt"""
+    pwd = os.environ.get('BOM3_ADMIN_PASSWORD', '').strip()
+    if pwd:
+        return pwd
+    pwd_file = os.path.join(PROJECT_ROOT, 'instance', 'admin_initial_password.txt')
+    if os.path.isfile(pwd_file):
+        with open(pwd_file, 'r', encoding='utf-8') as f:
+            return f.read().strip()
+    return ''
+
+
+# 测试文件缺失时提前退出，避免用 FileNotFoundError 干扰判断
+missing = [p for p in (DIFF, DXF_RW, DXF_BASE) if not os.path.isfile(p)]
+if missing:
+    print('跳过：缺少测试文件')
+    for p in missing:
+        print('  -', p)
+    sys.exit(2)
+
+password = load_admin_password()
+if not password:
+    print('跳过：未找到管理员密码（设置 BOM3_ADMIN_PASSWORD 或确保 instance/admin_initial_password.txt 存在）')
+    sys.exit(2)
 
 s = requests.Session()
 
@@ -13,7 +50,10 @@ s = requests.Session()
 r = s.get(BASE + '/login')
 m = re.search(r'name="csrf_token"[^>]*value="([^"]+)"', r.text)
 token = m.group(1) if m else ''
-r = s.post(BASE + '/login', data={'username': 'admin', 'password': 'admin123!', 'csrf_token': token})
+r = s.post(BASE + '/login', data={'username': 'admin', 'password': password, 'csrf_token': token})
+if '/login' in r.url:
+    print('登录失败：仍在登录页（请核对管理员密码）')
+    sys.exit(1)
 print('登录:', r.status_code, r.url)
 
 # 2. 页面

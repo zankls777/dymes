@@ -7,7 +7,9 @@ import sys
 import os
 import json
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 位于 tests/ 子目录，需将项目根目录加入 sys.path 才能导入 app_factory/models
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
 
 from app_factory import create_app, db
 from models.file_info import FileInfo
@@ -26,20 +28,43 @@ def check(name, condition, detail=''):
         print(f'  ❌ {name} {detail}')
 
 
+def _load_admin_password():
+    """读取管理员密码：优先环境变量 BOM3_ADMIN_PASSWORD，其次 instance/admin_initial_password.txt"""
+    pwd = os.environ.get('BOM3_ADMIN_PASSWORD', '').strip()
+    if pwd:
+        return pwd
+    pwd_file = os.path.join(PROJECT_ROOT, 'instance', 'admin_initial_password.txt')
+    if os.path.isfile(pwd_file):
+        with open(pwd_file, 'r', encoding='utf-8') as f:
+            return f.read().strip()
+    return ''
+
+
 def login(client):
-    """通过 /login POST 表单登录（走完整登录流程，含 session 持久化）"""
-    # 先获取 CSRF token
-    resp = client.get('/login')
+    """通过 /login POST 表单登录，返回是否真正建立登录态
+
+    注意：登录失败时 /login 仍返回 200，不能用状态码判断成功，
+    必须以 session 中是否写入 user_id 作为唯一判据。
+    """
     import re
+
+    password = _load_admin_password()
+    if not password:
+        print('  ⚠ 未找到管理员密码（设置 BOM3_ADMIN_PASSWORD 或确保 instance/admin_initial_password.txt 存在）')
+        return False
+
+    resp = client.get('/login')
     html = resp.get_data(as_text=True)
     m = re.search(r'name="csrf_token"[^>]*value="([^"]*)"', html)
     csrf_token = m.group(1) if m else ''
-    resp = client.post('/login', data={
+    client.post('/login', data={
         'username': 'admin',
-        'password': 'admin123!',
+        'password': password,
         'csrf_token': csrf_token
     }, follow_redirects=True)
-    return resp.status_code in (200, 302)
+
+    with client.session_transaction() as sess:
+        return bool(sess.get('user_id'))
 
 
 def main():
