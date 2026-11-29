@@ -399,13 +399,7 @@ def api_import_users():
             db.session.add(new_user)
             db.session.flush()  # 获取 id
 
-            # 默认权限（RBAC 用户覆盖：仅文件管理可见，与既有 add_user 行为一致）
-            db.session.add(UserPermissionOverride(
-                user_id=new_user.id,
-                permission_code='can_file_management',
-                effect='allow',
-                updated_by=operator_id,
-            ))
+            # 新用户默认不授予任何功能权限，仅在显式配置权限组/用户权限后可见业务页面
 
             # 权限组绑定
             for gid in group_ids:

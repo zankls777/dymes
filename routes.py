@@ -88,7 +88,6 @@ from models.file_info import FileInfo
 from models.sub_list import SubList
 from models.usage_list import UsageList
 from models.user_info import UserInfo
-from models.rbac import UserPermissionOverride
 from models.material_inbound import MaterialInboundDaily
 from models.inventory_check import InventoryTeam, InventoryCheck
 from models.inventory_pno_dict import InventoryPnoDict
@@ -11284,15 +11283,7 @@ def user_management():
 
                 db.session.commit()
 
-                # 为新用户分配默认权限（RBAC 用户覆盖：仅文件管理可见）
-                db.session.add(UserPermissionOverride(
-                    user_id=new_user.id,
-                    permission_code='can_file_management',
-                    effect='allow',
-                    updated_by=current_user_id,
-                ))
-
-                db.session.commit()
+                # 新用户默认不授予任何功能权限：仅在管理员显式分配后才可见业务页面
 
                 try:
                     from utils.operation_logger import log_action
