@@ -19,11 +19,16 @@ MODULES = [
     ('sub_list', 'SubList', 40),
     ('usage_list', 'UsageList', 50),
     ('products', '成品管理', 60),
+    ('vehicle_types', '车种管理', 70),
     ('material_download', '资材量下载', 80),
     ('rw_comparison', 'RW对比', 90),
     ('material_calculator', '资材换算', 100),
     ('invest_tidy', '投入计划书', 110),
     ('auto_loading', '汽车厂装车实际', 130),
+    ('corrugated_location', '波纹管位置', 150),
+    ('label_print', '标签打印', 160),
+    ('data_management', '数据备份管理', 165),
+    ('about', '关于', 175),
     ('system_management', '系统管理', 170),
     ('user_management', '用户与权限管理', 180),
     ('wire_lot_login', '补线打端子 - LOT登录', 190),
@@ -111,6 +116,16 @@ PERMISSION_CATALOG = [
     _p('can_products_download', '下载成品', 'products', 'action', 70),
     _p('can_products_import', '导入成品', 'products', 'action', 80),
 
+    # ---------- 车种管理 ----------
+    _p('can_vehicle_types', '车种管理页面访问', 'vehicle_types', 'page', 10),
+    _p('can_vehicle_types_add', '添加车种', 'vehicle_types', 'action', 20),
+    _p('can_vehicle_types_batch_add', '批量添加车种', 'vehicle_types', 'action', 30),
+    _p('can_vehicle_types_edit', '编辑车种', 'vehicle_types', 'action', 40),
+    _p('can_vehicle_types_delete', '删除车种', 'vehicle_types', 'action', 50),
+    _p('can_vehicle_types_batch_delete', '批量删除车种', 'vehicle_types', 'action', 60),
+    _p('can_vehicle_types_download', '下载车种', 'vehicle_types', 'action', 70),
+    _p('can_vehicle_types_import_excel', '导入车种(Excel)', 'vehicle_types', 'action', 80),
+
     # ---------- 资材量下载 ----------
     _p('can_material_download', '资材量下载页面访问', 'material_download', 'page', 10),
     _p('can_material_download_download', '下载资材量', 'material_download', 'action', 20),
@@ -126,6 +141,22 @@ PERMISSION_CATALOG = [
 
     # ---------- 投入计划书 ----------
     _p('can_invest_tidy', '投入计划书页面访问', 'invest_tidy', 'page', 10),
+    _p('can_invest_tidy_upload', '上传/重新上传', 'invest_tidy', 'action', 20),
+    _p('can_invest_tidy_download', '下载/批量下载', 'invest_tidy', 'action', 30),
+    _p('can_invest_tidy_delete', '删除入库记录', 'invest_tidy', 'action', 40),
+
+    # ---------- 波纹管位置 ----------
+    _p('can_corrugated_location', '波纹管位置录入页面访问', 'corrugated_location', 'page', 10),
+
+    # ---------- 标签打印 ----------
+    _p('can_label_print', '标签打印页面访问', 'label_print', 'page', 10),
+    _p('can_label_print_manage', '管理标签模版', 'label_print', 'action', 20),
+
+    # ---------- 数据备份管理 ----------
+    _p('can_data_management', '数据备份管理页面访问', 'data_management', 'page', 10),
+
+    # ---------- 关于 ----------
+    _p('can_about', '关于页面访问', 'about', 'page', 10),
 
     # ---------- 汽车厂装车实际 ----------
     _p('can_auto_loading', '装车实际页面访问', 'auto_loading', 'page', 10),
@@ -136,6 +167,7 @@ PERMISSION_CATALOG = [
     # ---------- 系统管理 ----------
     _p('can_page', '系统管理菜单显示', 'system_management', 'page', 10),
     _p('can_system_management', '系统管理权限', 'system_management', 'action', 20),
+    _p('can_menu_management', '菜单管理(全局侧边栏配置)', 'system_management', 'action', 30),
 
     # ---------- 用户与权限管理 ----------
     _p('can_user_mgmt_add_user', '添加用户', 'user_management', 'action', 10),

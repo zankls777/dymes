@@ -31,8 +31,8 @@ PAGE_DEFS = {
     'file_management': {'title': '文件管理', 'endpoint': 'main.file_management', 'tab': '文件管理', 'perm': 'can_file_management'},
     'nas_search': {'title': 'NAS文件搜索', 'endpoint': 'nas.file_search_page', 'tab': 'NAS文件搜索', 'perm': 'can_nas_file_search'},
     'file_comparison': {'title': '数据差异对比', 'endpoint': 'main.file_comparison', 'tab': '数据差异对比', 'perm': 'can_file_comparison'},
-    'rw_comparison': {'title': 'RW核对', 'endpoint': 'main.rw_comparison', 'tab': 'RW核对', 'perm': 'can_file_comparison'},
-    'rw_cad': {'title': 'RW图纸产出', 'endpoint': 'cad.rw_cad_page', 'tab': 'RW图纸产出', 'perm': 'can_file_comparison'},
+    'rw_comparison': {'title': 'RW核对', 'endpoint': 'main.rw_comparison', 'tab': 'RW核对', 'perm': 'can_rw_comparison'},
+    'rw_cad': {'title': 'RW图纸产出', 'endpoint': 'cad.rw_cad_page', 'tab': 'RW图纸产出', 'perm': 'can_rw_comparison'},
     'products': {'title': '成品', 'endpoint': 'main.products', 'tab': '成品', 'perm': 'can_products'},
     'material_download': {'title': '资材量下载', 'endpoint': 'main.material_download', 'tab': '资材量下载', 'perm': 'can_material_download'},
     'tape_calculator': {'title': '胶带换算', 'endpoint': 'main.tape_calculator', 'tab': '胶带换算', 'perm': 'can_material_calculator'},
@@ -63,10 +63,10 @@ PAGE_DEFS = {
     'user_management': {'title': '用户与权限管理', 'endpoint': 'main.user_management', 'tab': '用户与权限管理', 'perm': 'can_system_management'},
     'operation_logs': {'title': '操作记录', 'endpoint': 'main.operation_logs', 'tab': '操作记录', 'perm': 'can_system_management'},
     'data_management': {'title': '数据备份管理', 'endpoint': 'main.data_management', 'tab': '数据备份管理', 'perm': 'can_data_management'},
-    'menu_management': {'title': '菜单管理', 'endpoint': 'main.menu_management', 'tab': '菜单管理', 'perm': 'can_page'},
+    'menu_management': {'title': '菜单管理', 'endpoint': 'main.menu_management', 'tab': '菜单管理', 'perm': 'can_menu_management'},
     'shortcut_settings': {'title': '快捷键设置', 'endpoint': 'main.shortcut_settings', 'tab': '快捷键设置', 'perm': 'can_system_management'},
-    'label_print': {'title': '标签打印', 'endpoint': 'main.label_print', 'tab': '标签打印', 'perm': None},
-    'about': {'title': '关于', 'endpoint': 'main.about', 'tab': '关于', 'perm': None},
+    'label_print': {'title': '标签打印', 'endpoint': 'main.label_print', 'tab': '标签打印', 'perm': 'can_label_print'},
+    'about': {'title': '关于', 'endpoint': 'main.about', 'tab': '关于', 'perm': 'can_about'},
 }
 
 # 一级条目定义：page=直接跳转页面；children=可展开的子菜单页面

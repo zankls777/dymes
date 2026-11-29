@@ -223,8 +223,7 @@ LANDING_PAGE_ORDER = [
     ('can_inventory_summary', 'main.inventory_summary', '数据汇总'),
     ('can_defective_login', 'main.defective_login_page', '不良品登录'),
     ('can_defective_export', 'main.defective_export_page', '不良品清单导出'),
-    ('can_data_management', 'main.data_management', '数据管理'),
-    ('can_test_sheet', 'main.test_sheet', '测试表'),
+    ('can_data_management', 'main.data_management', '数据备份管理'),
     ('can_mes_plan', 'mes_mod.plan_page', '计划登录'),
     ('can_mes_production', 'mes_mod.production_page', '生产入库'),
     ('can_mes_quality', 'mes_mod.quality_page', '品质检查(包装)'),
@@ -2835,6 +2834,10 @@ def invest_tidy():
         current_app.logger.warning(f"用户 {session.get('username')} 尝试访问投入计划书页面，权限不足")
         return forbidden_page('您没有投入计划书页面的访问权限')
 
+    if request.method == 'POST' and not check_permission(
+            session.get('user_id'), 'can_invest_tidy_upload'):
+        return forbidden_page('您没有投入计划书上传权限')
+
     if request.method == 'POST':
         files = [f for f in request.files.getlist('excelFiles') if f and f.filename]
         if not files:
@@ -3113,8 +3116,8 @@ def invest_tidy_batch_download():
     """
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session['user_id'], 'can_invest_tidy'):
-        return forbidden_page('您没有投入计划书页面的访问权限')
+    if not check_permission(session['user_id'], 'can_invest_tidy_download'):
+        return forbidden_page('您没有投入计划书下载权限')
     names = request.form.getlist('filenames')
     names = [n for n in (x.strip() for x in names) if n]
     if not names:
@@ -3171,9 +3174,9 @@ def invest_tidy_download():
     """下载汇总Excel：?filtered=1 按筛选条件从数据库汇总下载；否则下载最近一次上传批次。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session['user_id'], 'can_invest_tidy'):
-        flash('您没有投入计划书页面的访问权限', 'error')
-        return redirect(url_for('main.index'))
+    if not check_permission(session['user_id'], 'can_invest_tidy_download'):
+        flash('您没有投入计划书的下载权限', 'error')
+        return forbidden_page('您没有投入计划书的下载权限')
 
     # 1) 筛选下载：仅导出「批次明细」单表（不做任何汇总/聚合处理，速度快）
     f = request.args
@@ -3294,9 +3297,9 @@ def invest_summary_download_redirect():
     """旧下载 URL 重定向到「投入计划书」下载（保留参数）。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session.get('user_id'), 'can_invest_tidy'):
+    if not check_permission(session.get('user_id'), 'can_invest_tidy_download'):
         current_app.logger.warning(f"用户 {session.get('username')} 尝试访问投资汇总下载，权限不足")
-        return forbidden_page('您没有投入计划书页面的访问权限')
+        return forbidden_page('您没有投入计划书下载权限')
     qs = request.query_string.decode('utf-8', 'ignore')
     return redirect(url_for('main.invest_tidy_download') + ('?' + qs if qs else ''))
 
@@ -3307,8 +3310,8 @@ def invest_tidy_reupload():
     """单个文件重新上传：同名覆盖入库数据，并替换页面列表中的条目。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session['user_id'], 'can_invest_tidy'):
-        return forbidden_page('您没有投入计划书页面的访问权限')
+    if not check_permission(session['user_id'], 'can_invest_tidy_upload'):
+        return forbidden_page('您没有投入计划书上传权限')
     old_name = request.form.get('old_name', '')
     upload = request.files.get('excelFile')
     if not upload or not upload.filename:
@@ -3357,8 +3360,8 @@ def invest_tidy_delete():
     """删除某文件的所有入库记录，并从页面列表移除。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session['user_id'], 'can_invest_tidy'):
-        return forbidden_page('您没有投入计划书页面的访问权限')
+    if not check_permission(session['user_id'], 'can_invest_tidy_delete'):
+        return forbidden_page('您没有投入计划书删除权限')
     name = request.form.get('filename', '')
     if not name:
         flash('缺少文件名参数', 'error')
@@ -8158,18 +8161,6 @@ def wire_return_confirm_delete():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
-@main_bp.route('/test_sheet')
-@login_required
-def test_sheet():
-    """测试皮子换算页面"""
-    if 'user_id' not in session:
-        return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session.get('user_id'), 'can_test_sheet'):
-        current_app.logger.warning(f"用户 {session.get('username')} 尝试访问测试表页面，权限不足")
-        return forbidden_page('您没有测试表页面的访问权限')
-    return render_template('test_sheet.html')
-
-
 @main_bp.route('/api/tape_calculator/upload', methods=['POST'])
 @login_required
 @csrf_exempt_route
@@ -9778,17 +9769,22 @@ def get_usage_list_data():
 
 
 @main_bp.route('/template/<path:filename>', methods=['GET'])
+@login_required
 def download_template(filename):
-    """下载模板文件"""
+    """下载模板文件（需登录；禁止越出 template 目录）"""
     try:
         # 构建模板文件的完整路径
-        template_dir = os.path.join(current_app.root_path, 'template')
-        file_path = os.path.join(template_dir, filename)
-        
+        template_dir = os.path.realpath(
+            os.path.join(current_app.root_path, 'template'))
+        file_path = os.path.realpath(os.path.join(template_dir, filename))
+        # 防止 ../ 路径穿越读取目录外文件
+        if os.path.commonpath([template_dir, file_path]) != template_dir:
+            return jsonify({'success': False, 'error': '非法文件路径'}), 400
+
         # 检查文件是否存在
-        if not os.path.exists(file_path):
+        if not os.path.isfile(file_path):
             return jsonify({'success': False, 'error': '文件不存在'}), 404
-        
+
         # 发送文件
         return send_file(file_path, as_attachment=True)
     except Exception as e:
@@ -10821,9 +10817,14 @@ def batch_compare():
 
 
 @main_bp.route('/download_batch_result', methods=['POST'])
+@login_required
 @csrf_exempt_route  # 豁免此端点的CSRF保护
 def download_batch_result():
     """下载批量对比结果"""
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_permission(session['user_id'], 'can_file_comparison_download'):
+        return jsonify({'success': False, 'error': '您没有下载对比结果的权限'}), 403
     # logger.debug("接收到下载结果请求")
 
     try:
@@ -11658,8 +11659,10 @@ def refresh_session_permissions():
             data = get_cached_user_permission(session['user_id'])
             if not data:
                 return
+            # 管理员标记实时同步：撤销管理员后旧会话不再保留管理员能力
+            session['is_admin'] = bool(data.get('is_admin'))
             if data.get('is_admin'):
-                # 管理员无需刷新，模板通过 is_admin 放行
+                # 管理员无需刷新权限字典，模板通过 is_admin 放行
                 return
             if session.get('user_permissions') != {k: v for k, v in data.items() if k != 'is_admin'}:
                 session['user_permissions'] = {k: v for k, v in data.items() if k != 'is_admin'}
@@ -11763,7 +11766,7 @@ def menu_management():
     user = db.session.get(UserInfo, session['user_id'])
     if not user.is_admin:
         permission = get_effective_permission_view(session['user_id'])
-        if not permission or not permission.can_page:
+        if not permission or not permission.can_menu_management:
             flash('您没有菜单管理权限', 'error')
             return forbidden_page('您没有菜单管理权限')
     
@@ -11771,14 +11774,14 @@ def menu_management():
 
 
 def _can_edit_sidebar_menu():
-    """侧边栏分组管理权限：管理员，或拥有页面配置权限(can_page)的用户。"""
+    """侧边栏分组管理权限：管理员，或拥有菜单管理权限(can_menu_management)的用户。"""
     user = db.session.get(UserInfo, session['user_id'])
     if not user:
         return False
     if user.is_admin:
         return True
     permission = get_effective_permission_view(session['user_id'])
-    return bool(permission and permission.can_page)
+    return bool(permission and permission.can_menu_management)
 
 
 # 侧边栏分组配置API（管理员在线调整分组标题、顺序与条目归属）
@@ -18225,6 +18228,8 @@ def api_file_compare_multi():
 @main_bp.route('/api/usage_compare_multi', methods=['POST'])
 @login_required
 def api_usage_compare_multi():
+    if not check_permission(session['user_id'], 'can_usage_list'):
+        return jsonify({'success': False, 'error': '您没有 UsageList 的访问权限'}), 403
     try:
         data = request.get_json() or {}
         baseline_id = data.get('baseline_file_id')
@@ -18366,6 +18371,8 @@ def api_usage_compare_multi():
 @main_bp.route('/api/usage_compare_multi/download', methods=['POST'])
 @login_required
 def api_usage_compare_multi_download():
+    if not check_permission(session['user_id'], 'can_usage_list_download'):
+        return jsonify({'success': False, 'error': '您没有下载 UsageList 的权限'}), 403
     try:
         data = request.get_json() or {}
         payload = data.get('payload')
@@ -19542,11 +19549,11 @@ def operation_logs():
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
     
-    # 检查权限：只有管理员可以查看操作记录
-    user = db.session.get(UserInfo, session['user_id'])
-    if not user.is_admin:
-        flash('你没有查看操作记录的权限', 'error')
-        return forbidden_page('你没有查看操作记录的权限')
+    # 检查权限：管理员或拥有系统管理权限的用户可查看操作记录
+    if not session.get('is_admin'):
+        if not check_permission(session['user_id'], 'can_system_management'):
+            flash('你没有查看操作记录的权限', 'error')
+            return forbidden_page('你没有查看操作记录的权限')
     
     return render_template('operation_logs.html')
 @main_bp.route('/api/operation_logs', methods=['GET'])
@@ -19556,10 +19563,10 @@ def api_operation_logs():
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
     
-    # 检查权限：只有管理员可以查看操作记录
-    user = db.session.get(UserInfo, session['user_id'])
-    if not user.is_admin:
-        return jsonify({'success': False, 'error': '没有查看操作记录的权限'}), 403
+    # 检查权限：管理员或拥有系统管理权限的用户可查看操作记录
+    if not session.get('is_admin'):
+        if not check_permission(session['user_id'], 'can_system_management'):
+            return jsonify({'success': False, 'error': '没有查看操作记录的权限'}), 403
     
     try:
         # 获取查询参数
@@ -19771,10 +19778,10 @@ def api_operation_logs_stats():
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
     
-    # 检查权限：只有管理员可以查看操作记录
-    user = db.session.get(UserInfo, session['user_id'])
-    if not user.is_admin:
-        return jsonify({'success': False, 'error': '没有查看操作记录的权限'}), 403
+    # 检查权限：管理员或拥有系统管理权限的用户可查看操作记录
+    if not session.get('is_admin'):
+        if not check_permission(session['user_id'], 'can_system_management'):
+            return jsonify({'success': False, 'error': '没有查看操作记录的权限'}), 403
     
     try:
         from datetime import datetime
@@ -22765,6 +22772,8 @@ def label_print():
     """标签打印页面：自定义模版样式，录入或导入数据后批量打印。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
+    if not check_permission(session['user_id'], 'can_label_print'):
+        return forbidden_page('您没有标签打印页面的访问权限')
     return render_template('label_print.html')
 
 
@@ -22772,6 +22781,8 @@ def label_print():
 @login_required
 def api_label_templates_list():
     """标签模版清单（含完整配置），按更新时间倒序。"""
+    if not check_permission(session.get('user_id'), 'can_label_print'):
+        return jsonify({'success': False, 'error': '您没有标签打印页面的访问权限'}), 403
     try:
         items = LabelTemplate.query.order_by(LabelTemplate.updated_at.desc(),
                                              LabelTemplate.id.desc()).all()
@@ -22790,6 +22801,8 @@ def api_label_template_save():
     body: {"id": 可选（有则更新）, "name": 模版名称, "config": {...}}
     名称重复时返回 409 与冲突记录 id，前端可提示覆盖。
     """
+    if not check_permission(session.get('user_id'), 'can_label_print_manage'):
+        return jsonify({'success': False, 'error': '您没有管理标签模版的权限'}), 403
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
     try:
@@ -22854,6 +22867,8 @@ def api_label_template_delete(tid):
     """删除标签模版。"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_permission(session['user_id'], 'can_label_print_manage'):
+        return jsonify({'success': False, 'error': '您没有管理标签模版的权限'}), 403
     try:
         item = db.session.get(LabelTemplate, tid)
         if not item:
@@ -22877,6 +22892,8 @@ def about():
     """关于页面：系统信息、版本检查与在线更新入口（更新操作仅管理员可见）。"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
+    if not check_permission(session['user_id'], 'can_about'):
+        return forbidden_page('您没有关于页面的访问权限')
     return render_template('about.html')
 
 
@@ -22886,6 +22903,8 @@ def about_info():
     """系统与版本信息（不访问外网，页面加载即时返回）。"""
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
+    if not check_permission(session['user_id'], 'can_about'):
+        return jsonify({'success': False, 'error': '您没有关于页面的访问权限'}), 403
     try:
         from utils import updater
         data = updater.get_system_info(current_app.config)

@@ -498,5 +498,29 @@ class RouteResourcePermissionTestCase(unittest.TestCase):
         self.assertEqual(client.post('/api/rw_comparison/manual_add', json={}).status_code, 400)
 
 
+class PermissionCodeIntegrityTestCase(unittest.TestCase):
+    """防止再次出现“代码引用但目录已删除”的失效权限码"""
+
+    def test_referenced_permission_codes_exist_in_catalog(self):
+        import glob
+        import re
+        from utils.permission_catalog import PERMISSION_CODES
+
+        sources = glob.glob('routes*.py') + ['utils/sidebar_menu.py']
+        missing = []
+        for path in sources:
+            with open(path, encoding='utf-8') as fh:
+                src = fh.read()
+            codes = set(re.findall(
+                r"check_permission\([^\n]*?['\"](can_[a-zA-Z0-9_]+)['\"]", src))
+            codes |= set(re.findall(
+                r"['\"]perm['\"]\s*:\s*['\"](can_[a-zA-Z0-9_]+)['\"]", src))
+            codes |= set(re.findall(r"\.(can_[a-z0-9_]+)\b", src))
+            for code in sorted(codes):
+                if code not in PERMISSION_CODES:
+                    missing.append(f'{path}: {code}')
+        self.assertEqual(missing, [], '存在未注册的权限码：' + '; '.join(missing))
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

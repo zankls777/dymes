@@ -1025,12 +1025,6 @@
                                             </div>
                                             <div class="col-md-3">
                                                 <div class="form-check">
-                                                    <input type="checkbox" class="form-check-input page-permission" id="can_invest_summary" name="permissions" value="can_invest_summary" data-page="production">
-                                                    <label class="form-check-label" for="can_invest_summary">投资汇总</label>
-                                                </div>
-                                            </div>
-                                            <div class="col-md-3">
-                                                <div class="form-check">
                                                     <input type="checkbox" class="form-check-input page-permission" id="can_corrugated_location" name="permissions" value="can_corrugated_location" data-page="production">
                                                     <label class="form-check-label" for="can_corrugated_location">波纹管位置</label>
                                                 </div>
@@ -1071,12 +1065,6 @@
                                     </div>
                                     <div class="page-permissions ms-4" id="page_others_permissions">
                                         <div class="row">
-                                            <div class="col-md-3">
-                                                <div class="form-check">
-                                                    <input type="checkbox" class="form-check-input page-permission" id="can_test_sheet" name="permissions" value="can_test_sheet" data-page="others">
-                                                    <label class="form-check-label" for="can_test_sheet">测试表</label>
-                                                </div>
-                                            </div>
                                             <div class="col-md-3">
                                                 <div class="form-check">
                                                     <input type="checkbox" class="form-check-input page-permission" id="can_index" name="permissions" value="can_index" data-page="others">
@@ -2130,10 +2118,8 @@
             'can_auto_loading_upload': { id: 'can_auto_loading_upload', name: '上传装车实际数据' },
             'can_auto_loading_delete': { id: 'can_auto_loading_delete', name: '删除装车实际数据' },
             'can_auto_loading_export': { id: 'can_auto_loading_export', name: '导出装车实际数据' },
-            'can_invest_summary': { id: 'can_invest_summary', name: '投资汇总页面' },
             'can_data_management': { id: 'can_data_management', name: '数据管理页面' },
             'can_corrugated_location': { id: 'can_corrugated_location', name: '波纹管位置页面' },
-            'can_test_sheet': { id: 'can_test_sheet', name: '测试表页面' },
             'can_index': { id: 'can_index', name: '首页/仪表盘' },
 
             // 补线打端子页面权限
@@ -2518,7 +2504,7 @@
                     'material_calculator': 'can_material_calculator',
                     'production': 'can_invest_tidy',
                     'data_management': 'can_data_management',
-                    'others': 'can_test_sheet',
+                    'others': 'can_index',
                     'system_management': 'can_system_management',
                     'wire': 'can_wire_lot_login',
                     'material_inbound': 'can_material_inbound',
