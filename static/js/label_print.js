@@ -504,7 +504,7 @@
 
     // ---------- 画布渲染 ----------
     function renderCanvas(skipData) {
-        var zoom = num(el.lpZoom && el.lpZoom.value, 2);
+        var zoom = num(el.lpZoom && el.lpZoom.value, 1);  // 默认 100%
         var wPx = state.width * MM_PX;
         var hPx = state.height * MM_PX;
 
@@ -604,7 +604,7 @@
         });
         syncPropPanel();
 
-        var zoom = num(el.lpZoom && el.lpZoom.value, 2);
+        var zoom = num(el.lpZoom && el.lpZoom.value, 1);  // 与渲染保持一致，默认 100%
         var resizing = ev.target.getAttribute && ev.target.getAttribute('data-role') === 'resize';
         drag = {
             mode: resizing ? 'resize' : 'move',
