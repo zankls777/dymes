@@ -10,15 +10,6 @@
             'can_page': { id: 'can_page', name: '用户与权限页面可见' },
             
             // 页面访问权限
-            // 车种相关权限保留但不展示（用于将来启用）
-            'can_vehicle_types': { id: 'can_vehicle_types', name: '车种管理页面' },
-            'can_vehicle_types_add': { id: 'can_vehicle_types_add', name: '添加车种' },
-            'can_vehicle_types_edit': { id: 'can_vehicle_types_edit', name: '编辑车种' },
-            'can_vehicle_types_delete': { id: 'can_vehicle_types_delete', name: '删除车种' },
-            'can_vehicle_types_download': { id: 'can_vehicle_types_download', name: '下载车种' },
-            'can_vehicle_types_batch_add': { id: 'can_vehicle_types_batch_add', name: '批量添加车种' },
-            'can_vehicle_types_batch_delete': { id: 'can_vehicle_types_batch_delete', name: '批量删除车种' },
-            'can_vehicle_types_import': { id: 'can_vehicle_types_import', name: '导入车种(Excel)' },
             'can_products': { id: 'can_products', name: '成品管理页面' },
             'can_material_download': { id: 'can_material_download', name: '资材量下载页面' },
             'can_file_management': { id: 'can_file_management', name: '文件管理页面' },
@@ -202,8 +193,7 @@
                     }
 
                     const data = await response.json();
-                    const normalize = (perm) => (perm === 'can_vehicle_types_import_excel' ? 'can_vehicle_types_import' : perm);
-                    const perms = (data.permissions || []).map(normalize);
+                    const perms = data.permissions || [];
                     this.userPermissions = new Set(perms);
                 } catch (error) {
                     console.error('初始化权限失败:', error);
@@ -392,9 +382,7 @@
                         // 处理返回的权限数据
                         if (data.permissions) {
                             loadedPermissions = data.permissions.slice();
-                            const normalize = (perm) => (perm === 'can_vehicle_types_import_excel' ? 'can_vehicle_types_import' : perm);
-                            data.permissions.forEach(rawPerm => {
-                                const perm = normalize(rawPerm);
+                            data.permissions.forEach(perm => {
                                 if (allPermissions[perm]) {
                                     const element = document.getElementById(allPermissions[perm].id);
                                     if (element) {
@@ -450,7 +438,6 @@
                 // 页面与对应“一级显示名”的映射（使用 allPermissions 中的页面项）
                 const pageKeyByName = {
                     'products': 'can_products',
-                    // 'vehicle_types': 'can_vehicle_types', // 隐藏车种页面，不在预览中展示
                     'material_download': 'can_material_download',
                     'file_management': 'can_file_management',
                     'file_comparison': 'can_file_comparison',
@@ -640,9 +627,8 @@
 
                 // 保留页面上没有对应复选框的权限（如权限组授予的权限、系统管理等），
                 // 避免保存时被静默清空，造成「先增加的权限不显示」
-                const normalizePerm = (p) => (p === 'can_vehicle_types_import_excel' ? 'can_vehicle_types_import' : p);
                 loadedPermissions.forEach(raw => {
-                    const perm = normalizePerm(raw);
+                    const perm = raw;
                     const meta = allPermissions[perm];
                     const element = document.getElementById(meta ? meta.id : perm);
                     if (!element && !checkedPermissions.includes(raw)) {

@@ -34,7 +34,6 @@ PAGE_DEFS = {
     'rw_comparison': {'title': 'RW核对', 'endpoint': 'main.rw_comparison', 'tab': 'RW核对', 'perm': 'can_rw_comparison'},
     'rw_cad': {'title': 'RW图纸产出', 'endpoint': 'cad.rw_cad_page', 'tab': 'RW图纸产出', 'perm': 'can_rw_comparison'},
     'products': {'title': '成品', 'endpoint': 'main.products', 'tab': '成品', 'perm': 'can_products'},
-    'vehicle_types': {'title': '车种管理', 'endpoint': 'main.vehicle_types', 'tab': '车种管理', 'perm': 'can_vehicle_types'},
     'material_download': {'title': '资材量下载', 'endpoint': 'main.material_download', 'tab': '资材量下载', 'perm': 'can_material_download'},
     'tape_calculator': {'title': '胶带换算', 'endpoint': 'main.tape_calculator', 'tab': '胶带换算', 'perm': 'can_material_calculator'},
     'sheet_calculator': {'title': '皮子换算', 'endpoint': 'main.sheet_calculator', 'tab': '皮子换算', 'perm': 'can_material_calculator'},
@@ -81,7 +80,6 @@ ENTRY_DEFS = {
     'rw_comparison': {'title': 'RW核对', 'icon': 'fa-exchange', 'page': 'rw_comparison', 'flat': True},
     'rw_cad': {'title': 'RW图纸产出', 'icon': 'fa-file-image-o', 'page': 'rw_cad', 'flat': True},
     'products': {'title': '成品', 'icon': 'fa-cube', 'page': 'products', 'flat': True},
-    'vehicle_types': {'title': '车种管理', 'icon': 'fa-car', 'page': 'vehicle_types', 'flat': True},
     'material_download': {'title': '资材量下载', 'icon': 'fa-download', 'page': 'material_download', 'flat': True},
     'tape_calculator': {'title': '胶带换算', 'icon': 'fa-calculator', 'page': 'tape_calculator', 'flat': True},
     'sheet_calculator': {'title': '皮子换算', 'icon': 'fa-calculator', 'page': 'sheet_calculator', 'flat': True},
@@ -122,7 +120,6 @@ DEFAULT_GROUPS = [
     {'key': 'material', 'title': '资材与文件', 'entries': [
         'sub_list', 'usage_list', 'file_management', 'nas_search',
         'file_comparison', 'rw_comparison', 'rw_cad',
-        'products', 'vehicle_types', 'material_download',
         'tape_calculator', 'sheet_calculator', 'tube_calculator',
         'material_inbound_daily', 'material_inbound',
         'corrugated_location', 'corrugated_location_search',

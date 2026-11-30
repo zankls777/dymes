@@ -19,7 +19,6 @@ MODULES = [
     ('sub_list', 'SubList', 40),
     ('usage_list', 'UsageList', 50),
     ('products', '成品管理', 60),
-    ('vehicle_types', '车种管理', 70),
     ('material_download', '资材量下载', 80),
     ('rw_comparison', 'RW对比', 90),
     ('material_calculator', '资材换算', 100),
@@ -116,15 +115,6 @@ PERMISSION_CATALOG = [
     _p('can_products_download', '下载成品', 'products', 'action', 70),
     _p('can_products_import', '导入成品', 'products', 'action', 80),
 
-    # ---------- 车种管理 ----------
-    _p('can_vehicle_types', '车种管理页面访问', 'vehicle_types', 'page', 10),
-    _p('can_vehicle_types_add', '添加车种', 'vehicle_types', 'action', 20),
-    _p('can_vehicle_types_batch_add', '批量添加车种', 'vehicle_types', 'action', 30),
-    _p('can_vehicle_types_edit', '编辑车种', 'vehicle_types', 'action', 40),
-    _p('can_vehicle_types_delete', '删除车种', 'vehicle_types', 'action', 50),
-    _p('can_vehicle_types_batch_delete', '批量删除车种', 'vehicle_types', 'action', 60),
-    _p('can_vehicle_types_download', '下载车种', 'vehicle_types', 'action', 70),
-    _p('can_vehicle_types_import_excel', '导入车种(Excel)', 'vehicle_types', 'action', 80),
 
     # ---------- 资材量下载 ----------
     _p('can_material_download', '资材量下载页面访问', 'material_download', 'page', 10),
