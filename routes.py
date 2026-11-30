@@ -9011,7 +9011,56 @@ def process_tube_calculation_data(data_list):
         raise
 
 
-# 车种管理API路由
+@main_bp.route('/api/usage_list/data', methods=['GET'])
+@csrf_exempt_route
+def get_usage_list_data():
+    """获取UsageList数据用于前端验证"""
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': '未登录'}), 401
+
+    try:
+        from models.usage_list import UsageList
+
+        # 只查询需要的列 + yield_per 流式返回，避免加载全部 ORM 对象
+        usage_data = UsageList.query.filter_by(
+            deleted=False, is_frozen=False
+        ).with_entities(
+            UsageList.EoKsc, UsageList.SubPno
+        ).yield_per(1000)
+
+        # 直接从元组构建，避免 ORM 对象开销
+        data = [{'eo': row[0], 'part_number': row[1]} for row in usage_data]
+
+        return jsonify({'success': True, 'data': data})
+    except Exception as e:
+        current_app.logger.error(f"获取UsageList数据失败: {str(e)}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@main_bp.route('/template/<path:filename>', methods=['GET'])
+@login_required
+def download_template(filename):
+    """下载模板文件（需登录；禁止越出 template 目录）"""
+    try:
+        # 构建模板文件的完整路径
+        template_dir = os.path.realpath(
+            os.path.join(current_app.root_path, 'template'))
+        file_path = os.path.realpath(os.path.join(template_dir, filename))
+        # 防止 ../ 路径穿越读取目录外文件
+        if os.path.commonpath([template_dir, file_path]) != template_dir:
+            return jsonify({'success': False, 'error': '非法文件路径'}), 400
+
+        # 检查文件是否存在
+        if not os.path.isfile(file_path):
+            return jsonify({'success': False, 'error': '文件不存在'}), 404
+
+        # 发送文件
+        return send_file(file_path, as_attachment=True)
+    except Exception as e:
+        current_app.logger.error(f"下载模板文件失败: {str(e)}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 @main_bp.route('/get_headers', methods=['POST'])
 @login_required
 @csrf_exempt_route  # 豁免此端点的CSRF保护
