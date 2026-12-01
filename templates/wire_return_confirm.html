@@ -607,6 +607,11 @@
                     const resp = await fetch('/wire/return_confirm/photo_scan', {
                         method: 'POST', headers: { 'X-CSRFToken': CSRF }, body: fd
                     });
+                    // 接口不存在（服务未重启/部署未更新）时返回 HTML，明确提示而不是笼统的“识别失败”
+                    const ctype = resp.headers.get('content-type') || '';
+                    if (!resp.ok || ctype.indexOf('application/json') < 0) {
+                        throw new Error(`识别接口不可用（HTTP ${resp.status}），请重启服务或更新部署后重试`);
+                    }
                     const data = await resp.json();
                     if (!data.success) throw new Error(data.error || '识别失败');
                     const results = data.results || [];

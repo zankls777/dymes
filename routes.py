@@ -7981,6 +7981,53 @@ def wire_return_confirm_scan():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+def _wire_return_decode_photo(img_bytes):
+    """从传票照片中识别二维码/条形码并解析 LOT + 回路号
+
+    返回 (lot_no, circuit_no, code_text, all_texts)；
+    解析失败时前三个为空串，all_texts 为照片中识别到的全部码文本。
+    低分辨率/远距离拍照导致识别不到可解析码时，自动放大 2 倍再识别一次。
+    """
+    from utils.image_code_reader import detect_codes
+
+    def _texts(data):
+        return [c.get('text') for c in detect_codes(data) if c.get('text')]
+
+    def _first_parsed(texts):
+        for text in texts:
+            try:
+                lot_no, circuit_no = _parse_wire_return_content(text)
+            except ValueError:
+                continue
+            return lot_no, circuit_no, text
+        return None
+
+    texts = _texts(img_bytes)
+    hit = _first_parsed(texts)
+    if not hit:
+        # 兜底：放大 2 倍（上限约 2600px 内）再试，兼顾清晰度与耗时
+        try:
+            import io as _io
+
+            from PIL import Image
+
+            im = Image.open(_io.BytesIO(img_bytes))
+            if max(im.size) < 2600:
+                up = im.convert('RGB').resize((im.width * 2, im.height * 2), Image.LANCZOS)
+                buf = _io.BytesIO()
+                up.save(buf, format='JPEG', quality=92)
+                extra = _texts(buf.getvalue())
+                if extra:
+                    texts = texts + [t for t in extra if t not in texts]
+                    hit = _first_parsed(extra)
+        except Exception as e:
+            current_app.logger.debug(f'传票照片放大重试失败: {e}')
+
+    if hit:
+        return hit[0], hit[1], hit[2], texts
+    return '', '', '', texts
+
+
 @main_bp.route('/wire/return_confirm/photo_scan', methods=['POST'])
 @login_required
 def wire_return_confirm_photo_scan():
@@ -8003,8 +8050,6 @@ def wire_return_confirm_photo_scan():
     if len(photos) > 20:
         return jsonify({'success': False, 'error': '单次最多上传 20 张照片'}), 400
 
-    from utils.image_code_reader import detect_codes
-
     results = []
     total_bytes = 0
     for idx, photo in enumerate(photos):
@@ -8022,16 +8067,14 @@ def wire_return_confirm_photo_scan():
                 item['error'] = '本次上传总大小超过 80MB，请分批上传'
             else:
                 # 一张照片可能同时存在二维码与条形码，取第一个能解析成传票格式的
-                texts = [c.get('text') for c in detect_codes(img_bytes) if c.get('text')]
-                for text in texts:
-                    try:
-                        lot_no, circuit_no = _parse_wire_return_content(text)
-                    except ValueError:
-                        continue
-                    item.update({'lot_no': lot_no, 'circuit_no': circuit_no, 'code': text})
-                    break
-                if not item['lot_no']:
-                    item['error'] = ('识别到条码但格式不符：%s' % texts[0][:40]) if texts else '未识别到二维码/条形码'
+                lot_no, circuit_no, code_text, texts = _wire_return_decode_photo(img_bytes)
+                if lot_no:
+                    item.update({'lot_no': lot_no, 'circuit_no': circuit_no, 'code': code_text})
+                elif texts:
+                    # 常见情况：只识到标签上的二维码(仅含 LOT+号机)，未能识到下方条形码
+                    item['error'] = '识别到码但无法解析 LOT+回路号：%s（请对准标签下方条形码重拍）' % texts[0][:40]
+                else:
+                    item['error'] = '未识别到二维码/条形码'
         except Exception as e:
             current_app.logger.warning(f'返回确认照片识别失败({item["filename"]}): {e}')
             item['error'] = '识别失败'
