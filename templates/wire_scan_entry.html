@@ -395,8 +395,8 @@
                 if (_cacheTimer) { clearTimeout(_cacheTimer); _cacheTimer = null; }
                 _writePendingCache();
             }
-            // 关页/刷新前立即落盘，避免节流窗口内丢失
-            window.addEventListener('beforeunload', flushPendingCache);
+            // 页面进入 hidden（关页/刷新/跳转）时立即落盘，避免节流窗口内丢失；
+            // 用 visibilitychange 代替 beforeunload，避免禁用 bfcache
             document.addEventListener('visibilitychange', function() {
                 if (document.visibilityState === 'hidden') flushPendingCache();
             });

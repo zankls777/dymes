@@ -6,6 +6,7 @@
  *   1) 点击同源链接 / 提交表单时记录起点，并显示顶部进度条给出即时反馈
  *   2) 新页面加载后用 Navigation Timing 计算「点击 → 首字节 / DCL / load」耗时
  *   3) 超过阈值时控制台告警，并通过 sendBeacon 上报 /api/nav-perf
+ *   4) 观测首屏长任务（>50ms），定位主线程阻塞来源
  * 约束：脚本用 defer 加载，不阻塞首屏；所有逻辑包在 try/catch 中，
  *       任何异常都不能影响页面本身的功能。
  * ============================================================ */
@@ -167,6 +168,21 @@
             xhr.send(body);
         } catch (e) { /* 上报失败不影响页面 */ }
     }
+
+    /* ---------- 首屏长任务观测 ---------- */
+    /* 长任务（>50ms）会阻塞主线程，是渲染层卡顿的直接度量；
+       不支持的浏览器（IE11 等无 PerformanceObserver）静默跳过 */
+    try {
+        if (window.PerformanceObserver) {
+            new PerformanceObserver(function (list) {
+                list.getEntries().forEach(function (e) {
+                    if (e.duration > 50) {
+                        console.warn('[nav-perf] 长任务 ' + Math.round(e.duration) + 'ms');
+                    }
+                });
+            }).observe({ entryTypes: ['longtask'] });
+        }
+    } catch (e) { /* 老浏览器不支持 longtask 则忽略 */ }
 
     /* ---------- 事件拦截 ---------- */
     /* IE11 无 Element.closest，手写向上查找最近的可跳转链接 */

@@ -402,7 +402,18 @@
         if (e.key === 'Escape') { hideMenu(); }
     });
     window.addEventListener('resize', hideMenu);
-    window.addEventListener('scroll', hideMenu, true);
+    /* 捕获阶段滚动监听：菜单未打开时直接返回（零成本）；
+     * 用 rAF 合并同一帧内的多次滚动事件，避免高频回调阻塞主线程 */
+    var scrollTicking = false;
+    window.addEventListener('scroll', function () {
+        if (!menuEl.classList.contains('show')) { return; }
+        if (scrollTicking) { return; }
+        scrollTicking = true;
+        requestAnimationFrame(function () {
+            hideMenu();
+            scrollTicking = false;
+        });
+    }, true);
 
     /* ---------- 事件：拖拽排序 ---------- */
     var dragUrl = '';

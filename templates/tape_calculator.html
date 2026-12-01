@@ -209,10 +209,8 @@
                 }
             }
             
-            // 页面卸载时清除计算结果
-            window.addEventListener('beforeunload', function() {
-                calculationResults = [];
-            });
+            // 说明：此处不注册 beforeunload —— 空回调也会让浏览器禁用 bfcache，
+            // 导致返回/前进时整页重载；局部变量在页面卸载后自然回收
             
             // 监听页面切换（通过导航链接）
             document.addEventListener('click', function(e) {
