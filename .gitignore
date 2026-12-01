@@ -29,12 +29,19 @@ pnpm-debug.log*
 
 # ---------- 依赖 / 构建产物 ----------
 node_modules/
+.venv/
+venv/
+env/
 dist/
 dist-ssr/
 coverage/
 __pycache__/
 *.py[cod]
 *.egg-info/
+
+# ---------- 离线部署依赖包（体积大，随包单独拷贝，不入库）----------
+scripts/offline_deploy/pkgs/
+scripts/offline_deploy/installers/
 
 # ---------- 编辑器 / 系统 ----------
 .vscode/*

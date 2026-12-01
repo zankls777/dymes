@@ -25,6 +25,8 @@ DEFAULT_OUTPUT = os.path.join(BASE_DIR, "dist", "bom3_deploy.tar.gz")
 EXCLUDE_DIRS = {
     "__pycache__", ".venv", "venv", "env", ".git", ".idea", ".vscode",
     "node_modules", "logs", "dist", ".trae", "performance_results",
+    # 离线依赖包（数百 MB，随离线包单独分发，不打进 tar 部署包）
+    "offline_deploy",
     # 上传目录：数据文件不入包（部署脚本会自动 mkdir -p static/uploads）
     "uploads",
 }
