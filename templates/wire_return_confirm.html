@@ -73,10 +73,16 @@
                             <i class="fa fa-check me-1"></i>确认返回
                         </button>
                         {% endif %}
+                        <button class="btn btn-outline-primary btn-lg" id="photoBatchBtn" type="button"
+                                title="批量上传标签照片，识别二维码/条形码">
+                            <i class="fa fa-camera me-1"></i>拍照识别
+                        </button>
                         <button class="btn btn-outline-secondary btn-lg" id="resetBtn" type="button">
                             <i class="fa fa-eraser me-1"></i>清空
                         </button>
                     </div>
+                    <!-- 批量拍照识别：支持多选，识别二维码/条形码后直接出最终结果 -->
+                    <input type="file" id="photoBatchInput" accept="image/*" multiple class="d-none">
                 </div>
 
                 <!-- 备用手输方式：LOT / 回路号（扫描之外的另一种录入方式） -->
@@ -184,6 +190,32 @@
         </div>
     </div>
 
+    <!-- ============ 批量拍照识别结果 ============ -->
+    <div class="modal fade" id="photoBatchModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title"><i class="fa fa-camera me-1"></i>批量拍照识别结果</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="small text-muted mb-2" id="photoBatchSummary"></div>
+                    <div class="table-responsive">
+                        <table class="table table-sm table-bordered mb-0">
+                            <thead>
+                                <tr><th>照片</th><th>LOT</th><th>回路号</th><th>比对</th><th>状态</th></tr>
+                            </thead>
+                            <tbody id="photoBatchTbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="modal-footer py-2">
+                    <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- ============ Toast ============ -->
     <div class="toast-container position-fixed bottom-0 end-0 p-3">
         <div class="toast align-items-center text-white border-0" id="appToast" role="alert" aria-live="assertive" aria-atomic="true">
@@ -229,6 +261,16 @@
                 }[c]));
             }
 
+            // ---- 统一 JSON POST：返回服务端 JSON，由调用方判断 success ----
+            async function postJson(url, payload) {
+                const resp = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF },
+                    body: JSON.stringify(payload)
+                });
+                return resp.json();
+            }
+
             // ---- 传票内容本地解析：LOT(8位) + 两位数 + 回路号，扫描后立即带入 ----
             function parseTicket(txt) {
                 txt = String(txt || '').trim();
@@ -263,12 +305,7 @@
                     return;
                 }
                 try {
-                    const resp = await fetch('/wire/return_confirm/scan', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF },
-                        body: JSON.stringify(payload)
-                    });
-                    const data = await resp.json();
+                    const data = await postJson('/wire/return_confirm/scan', payload);
                     if (!data.success) {
                         showToast(data.error || '查询失败', 'error');
                         scanInput.focus();   // 识别失败也回到扫描框，便于重扫
@@ -395,12 +432,7 @@
                 const btn = document.getElementById('confirmBtn');
                 if (btn) { btn.disabled = true; }
                 try {
-                    const resp = await fetch('/wire/return_confirm/save', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF },
-                        body: JSON.stringify(payload)
-                    });
-                    const data = await resp.json();
+                    const data = await postJson('/wire/return_confirm/save', payload);
                     if (!data.success) {
                         showToast(data.error || '保存失败', 'error');
                         return;
@@ -536,6 +568,95 @@
                     showToast(err.message || '删除失败', 'error');
                 }
             });
+
+            // ---- 批量拍照识别：二维码/条形码 → LOT + 回路号，直接出最终结果 ----
+            const photoBatchBtn = document.getElementById('photoBatchBtn');
+            const photoBatchInput = document.getElementById('photoBatchInput');
+            const photoBatchTbody = document.getElementById('photoBatchTbody');
+            const photoBatchSummary = document.getElementById('photoBatchSummary');
+            const photoBatchModal = new bootstrap.Modal(document.getElementById('photoBatchModal'));
+
+            function renderPhotoBatch(rows) {
+                photoBatchTbody.innerHTML = rows.map(r => {
+                    let badge = '<span class="badge bg-secondary">-</span>';
+                    if (r.matched === true) badge = '<span class="badge bg-success">有数据</span>';
+                    else if (r.matched === false) badge = '<span class="badge bg-warning text-dark">无数据</span>';
+                    // 失败类状态标红，成功标绿，其余弱化
+                    const failed = /失败|格式不符|未识别/.test(r.state || '');
+                    const cls = r.state === '已确认返回' ? 'text-success' : failed ? 'text-danger' : 'text-muted';
+                    return `<tr><td>${esc(r.filename)}</td><td>${esc(r.lot_no || '-')}</td>
+                        <td>${esc(r.circuit_no || '-')}</td><td>${badge}</td>
+                        <td class="${cls}">${esc(r.state || '')}</td></tr>`;
+                }).join('');
+                const done = rows.filter(r => r.state && r.state !== '识别中…').length;
+                photoBatchSummary.textContent = `共 ${rows.length} 张，已处理 ${done} 张`;
+            }
+
+            // 主流程：一次上传全部照片 → 识别 → 逐条查询比对 → 有权限则直接确认返回
+            async function runPhotoBatch(files) {
+                if (!files || !files.length) return;
+                const rows = Array.from(files).map(f => ({
+                    filename: f.name, lot_no: '', circuit_no: '', matched: null, state: '识别中…'
+                }));
+                renderPhotoBatch(rows);
+                photoBatchModal.show();
+                photoBatchBtn.disabled = true;
+                try {
+                    const fd = new FormData();
+                    Array.from(files).forEach(f => fd.append('photos', f));
+                    const resp = await fetch('/wire/return_confirm/photo_scan', {
+                        method: 'POST', headers: { 'X-CSRFToken': CSRF }, body: fd
+                    });
+                    const data = await resp.json();
+                    if (!data.success) throw new Error(data.error || '识别失败');
+                    const results = data.results || [];
+                    for (let i = 0; i < results.length && i < rows.length; i++) {
+                        const r = results[i];
+                        rows[i].lot_no = r.lot_no || '';
+                        rows[i].circuit_no = r.circuit_no || '';
+                        if (!r.lot_no) {
+                            rows[i].state = r.error || '未识别到二维码/条形码';
+                            renderPhotoBatch(rows);
+                            continue;
+                        }
+                        try {
+                            const q = await postJson('/wire/return_confirm/scan', {
+                                lot_no: r.lot_no, circuit_no: r.circuit_no
+                            });
+                            if (!q.success) {
+                                rows[i].state = '查询失败：' + (q.error || '');
+                            } else {
+                                rows[i].matched = !!q.matched;
+                                if (!canSubmit) {
+                                    rows[i].state = '已识别（无提交权限）';
+                                } else {
+                                    const sv = await postJson('/wire/return_confirm/save', {
+                                        lot_no: r.lot_no, circuit_no: r.circuit_no, wire_qty: ''
+                                    });
+                                    rows[i].state = sv.success ? '已确认返回'
+                                        : '确认失败：' + (sv.error || '');
+                                }
+                            }
+                        } catch (e) {
+                            rows[i].state = '处理失败';
+                        }
+                        renderPhotoBatch(rows);
+                    }
+                    await loadList();
+                    const ok = rows.filter(r => r.state === '已确认返回').length;
+                    showToast(`批量识别完成：${ok}/${rows.length} 条已确认返回`, ok === rows.length ? 'success' : 'warn');
+                } catch (e) {
+                    rows.forEach(r => { if (r.state === '识别中…') r.state = '识别失败'; });
+                    renderPhotoBatch(rows);
+                    showToast(e.message || '批量识别失败', 'error');
+                } finally {
+                    photoBatchBtn.disabled = false;
+                    photoBatchInput.value = '';   // 允许再次选择同一批文件
+                }
+            }
+
+            photoBatchBtn.addEventListener('click', () => photoBatchInput.click());
+            photoBatchInput.addEventListener('change', e => runPhotoBatch(e.target.files));
 
             // 页面加载：开始/结束日期默认当天（使用本地日期，避免 UTC 时区偏差）
             const now = new Date();

@@ -160,6 +160,15 @@
         state.tabs = result;
     }
 
+    /* 仅切换标签的激活样式，不触碰 DOM 结构。
+     * 用于"点击标签 → 立刻跳转"的场景：避免在文档销毁前做整栏重建。 */
+    function syncActiveTabClass(activeUrl) {
+        var tabs = scrollEl.querySelectorAll('.app-tab');
+        for (var i = 0; i < tabs.length; i++) {
+            tabs[i].classList.toggle('is-active', tabs[i].dataset.url === activeUrl);
+        }
+    }
+
     function render() {
         dedupeTabs();  // 渲染前兜底去重，杜绝任何来源的重复标签
         var frag = document.createDocumentFragment();
@@ -317,7 +326,10 @@
 
         state.active = url;
         saveState();
-        render();
+        /* 标签点击后马上整页跳转，旧文档即将销毁：
+         * 此处只切换高亮类给出即时反馈，不做整栏重建与侧栏全量遍历，
+         * 省掉跳转前一次无意义的 DOM 销毁/创建与样式重算（切换"卡一下"的来源之一）。 */
+        syncActiveTabClass(url);
         navigate(url);
     });
 

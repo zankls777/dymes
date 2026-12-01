@@ -6,8 +6,8 @@
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
     <title>投入计划书 - 大焱资料管理系统</title>
-    <link href="../static/css/bootstrap.min.css" rel="stylesheet">
-    <link href="../static/css/font-awesome.min.css" rel="stylesheet">
+    <link href="{{ url_for('static', filename='css/bootstrap.min.css') }}?v={{ asset_v('css/bootstrap.min.css') }}" rel="stylesheet">
+    <link href="{{ url_for('static', filename='css/font-awesome.min.css') }}?v={{ asset_v('css/font-awesome.min.css') }}" rel="stylesheet">
     {% include '_styles.html' %}
     <style>
         .card { margin-bottom: 12px; }
@@ -420,7 +420,7 @@
         {% endif %}
     </div>
 
-    <script src="../static/js/bootstrap.bundle.min.js"></script>
+    <script defer src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}?v={{ asset_v('js/bootstrap.bundle.min.js') }}"></script>
     <script>
         document.getElementById('investForm')?.addEventListener('submit', function() {
             const btn = document.getElementById('investBtn');

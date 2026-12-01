@@ -172,6 +172,123 @@ logger = logging.getLogger(__name__)
 # 创建蓝图
 main_bp = Blueprint('main', __name__)
 
+# ---------------- 页面切换性能埋点 ----------------
+# 前端 static/js/nav-perf.js 在整页导航完成后上报「点击 → load」耗时。
+# 这里只保留进程内最近样本，用于快速定位慢页面，不落库、不新增依赖。
+NAV_PERF_SLOW_MS = 800          # 慢切换阈值（毫秒），与前端 SLOW_MS 保持一致
+_NAV_PERF_MAX_SAMPLES = 200     # 内存中最多保留的样本条数
+_nav_perf_samples = []          # [{page, from, total_ms, ttfb_ms, dcl_ms, server_ms, ts}]
+_nav_perf_lock = threading.Lock()
+
+
+def _nav_perf_int(value):
+    """把上报字段安全转成非负整数：非法值、负数一律归零。"""
+    try:
+        n = int(float(value))
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
+
+
+@main_bp.route('/api/nav-perf', methods=['POST'])
+@csrf_exempt_route
+def nav_perf_report():
+    """接收前端页面切换耗时样本。
+
+    sendBeacon 发出的 Content-Type 可能是 text/plain，get_json 解析失败时
+    再按原始文本兜底解析；无论如何都返回 204，避免影响页面。
+    """
+    payload = request.get_json(silent=True)
+    if payload is None:
+        try:
+            payload = json.loads(request.get_data(as_text=True) or '{}')
+        except Exception:
+            payload = {}
+    if not isinstance(payload, dict):
+        return ('', 204)
+
+    sample = {
+        'page': str(payload.get('page') or '')[:200],
+        'from': str(payload.get('from') or '')[:200],
+        'total_ms': _nav_perf_int(payload.get('total_ms')),
+        'ttfb_ms': _nav_perf_int(payload.get('ttfb_ms')),
+        'dcl_ms': _nav_perf_int(payload.get('dcl_ms')),
+        'server_ms': _nav_perf_int(payload.get('server_ms')),
+        'ts': time.time(),
+    }
+    if not sample['page']:
+        return ('', 204)
+
+    with _nav_perf_lock:
+        _nav_perf_samples.append(sample)
+        # 用 list 裁剪代替 deque，避免额外 import
+        if len(_nav_perf_samples) > _NAV_PERF_MAX_SAMPLES:
+            del _nav_perf_samples[:-_NAV_PERF_MAX_SAMPLES]
+
+    if sample['total_ms'] >= NAV_PERF_SLOW_MS:
+        logger.warning('[nav-perf] 慢切换 %sms: %s -> %s (TTFB %sms / DCL %sms / 服务端 %sms)',
+                       sample['total_ms'], sample['from'], sample['page'],
+                       sample['ttfb_ms'], sample['dcl_ms'], sample['server_ms'])
+    else:
+        logger.debug('[nav-perf] %sms: %s -> %s', sample['total_ms'],
+                     sample['from'], sample['page'])
+    return ('', 204)
+
+
+@main_bp.route('/api/nav-perf/summary', methods=['GET'])
+@login_required
+def nav_perf_summary():
+    """按页面聚合切换耗时，仅管理员可查看。"""
+    if not session.get('is_admin'):
+        return jsonify({'ok': False, 'msg': '无权限'}), 403
+
+    with _nav_perf_lock:
+        samples = list(_nav_perf_samples)
+
+    # 按页面聚合：次数、均值、峰值、慢切换次数
+    pages = {}
+    for s in samples:
+        item = pages.setdefault(s['page'], {'page': s['page'], 'count': 0,
+                                            'sum': 0, 'max_ms': 0, 'slow': 0})
+        item['count'] += 1
+        item['sum'] += s['total_ms']
+        if s['total_ms'] > item['max_ms']:
+            item['max_ms'] = s['total_ms']
+        if s['total_ms'] >= NAV_PERF_SLOW_MS:
+            item['slow'] += 1
+
+    page_rows = [{
+        'page': item['page'],
+        'count': item['count'],
+        'avg_ms': round(item['sum'] / item['count'], 1) if item['count'] else 0,
+        'max_ms': item['max_ms'],
+        'slow': item['slow'],
+    } for item in pages.values()]
+    page_rows.sort(key=lambda x: x['max_ms'], reverse=True)
+
+    totals = sorted(s['total_ms'] for s in samples)
+    if totals:
+        idx = min(len(totals) - 1, int(round((len(totals) - 1) * 0.95)))
+        p95 = totals[idx]
+    else:
+        p95 = 0
+
+    recent = [{k: s[k] for k in ('page', 'from', 'total_ms',
+                                 'ttfb_ms', 'dcl_ms', 'server_ms')}
+              for s in samples[-20:]]
+    recent.reverse()
+
+    return jsonify({
+        'ok': True,
+        'threshold_ms': NAV_PERF_SLOW_MS,
+        'sample_count': len(samples),
+        'avg_ms': round(sum(totals) / len(totals), 1) if totals else 0,
+        'p95_ms': p95,
+        'max_ms': totals[-1] if totals else 0,
+        'pages': page_rows,
+        'recent': recent,
+    })
+
 # 登录后落地页顺序：按此顺序找用户第一个有权限的页面
 # (权限字段, 蓝图端点名, 页面名称)
 LANDING_PAGE_ORDER = [
@@ -7862,6 +7979,65 @@ def wire_return_confirm_scan():
     except Exception as e:
         current_app.logger.error(f'补线返回确认扫描失败: {e}')
         return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@main_bp.route('/wire/return_confirm/photo_scan', methods=['POST'])
+@login_required
+def wire_return_confirm_photo_scan():
+    """批量拍照识别：读取照片中的二维码/条形码，解析出 LOT + 回路号
+
+    只做识别与解析，不写库、不返回 OCR 中间过程；前端拿到结果后
+    逐条调用 /scan 与 /save 完成比对和确认。
+    请求：multipart/form-data，字段 photos（可多张，单张 ≤15MB，单次 ≤20 张）
+    返回：{'success': True, 'results': [{'filename', 'lot_no', 'circuit_no', 'code', 'error'}]}
+    """
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': '未登录'}), 401
+    # 只读识别，与扫描接口同权限即可
+    if not check_permission(session.get('user_id'), 'can_wire_return_confirm'):
+        return jsonify({'success': False, 'error': '无权限操作'}), 403
+
+    photos = [p for p in request.files.getlist('photos') if p and p.filename]
+    if not photos:
+        return jsonify({'success': False, 'error': '未收到照片'}), 400
+    if len(photos) > 20:
+        return jsonify({'success': False, 'error': '单次最多上传 20 张照片'}), 400
+
+    from utils.image_code_reader import detect_codes
+
+    results = []
+    total_bytes = 0
+    for idx, photo in enumerate(photos):
+        item = {'filename': photo.filename or f'照片{idx + 1}',
+                'lot_no': '', 'circuit_no': '', 'code': '', 'error': ''}
+        try:
+            img_bytes = photo.read()
+            total_bytes += len(img_bytes)
+            if not img_bytes:
+                item['error'] = '照片内容为空'
+            elif len(img_bytes) > 15 * 1024 * 1024:
+                item['error'] = '照片超过 15MB'
+            elif total_bytes > 80 * 1024 * 1024:
+                # 整批总量护栏：避免一次上传过多大图占满内存
+                item['error'] = '本次上传总大小超过 80MB，请分批上传'
+            else:
+                # 一张照片可能同时存在二维码与条形码，取第一个能解析成传票格式的
+                texts = [c.get('text') for c in detect_codes(img_bytes) if c.get('text')]
+                for text in texts:
+                    try:
+                        lot_no, circuit_no = _parse_wire_return_content(text)
+                    except ValueError:
+                        continue
+                    item.update({'lot_no': lot_no, 'circuit_no': circuit_no, 'code': text})
+                    break
+                if not item['lot_no']:
+                    item['error'] = ('识别到条码但格式不符：%s' % texts[0][:40]) if texts else '未识别到二维码/条形码'
+        except Exception as e:
+            current_app.logger.warning(f'返回确认照片识别失败({item["filename"]}): {e}')
+            item['error'] = '识别失败'
+        results.append(item)
+
+    return jsonify({'success': True, 'results': results})
 
 
 @main_bp.route('/wire/return_confirm/save', methods=['POST'])

@@ -2,6 +2,7 @@
 import os
 import sys
 import time
+import gzip
 import threading
 import secrets
 
@@ -931,6 +932,56 @@ def create_app():
                 return response
         except Exception as e:
             app.logger.debug(f"设置静态资源缓存头失败: {str(e)}")
+        return response
+
+    # 响应压缩：本项目是服务端渲染的多页应用，每次切换页面都要重新下载完整 HTML，
+    # 未压缩时最大模板接近 150KB。这里只压缩文本类动态响应，静态资源由 Flask
+    # 以 direct_passthrough 发送，天然被跳过，不会重复消耗 CPU。
+    _COMPRESSIBLE_TYPES = {
+        'text/html', 'text/css', 'text/plain', 'text/xml', 'text/javascript',
+        'application/json', 'application/javascript', 'application/xml',
+        'image/svg+xml',
+    }
+    _COMPRESS_MIN_BYTES = 1024   # 小于 1KB 的响应压缩收益抵不过开销
+
+    @app.after_request
+    def compress_response(response):
+        """对文本类响应做 gzip 压缩，降低切页时的传输耗时"""
+        try:
+            from flask import request
+            # 客户端（或代理）未声明支持 gzip 时直接跳过
+            if 'gzip' not in (request.headers.get('Accept-Encoding') or '').lower():
+                return response
+            # 已压缩、流式、直接透传的响应不处理：get_data() 会把流读空
+            if (response.headers.get('Content-Encoding')
+                    or response.is_streamed or response.direct_passthrough):
+                return response
+            # 仅压缩有正文的成功响应（204/304 无正文）
+            if response.status_code < 200 or response.status_code >= 300:
+                return response
+            ctype = (response.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+            if ctype not in _COMPRESSIBLE_TYPES:
+                return response
+            data = response.get_data()
+            if len(data) < _COMPRESS_MIN_BYTES:
+                return response
+            compressed = gzip.compress(data, 6)
+            # 压缩率不明显时保留原文，避免白费 CPU
+            if len(compressed) >= len(data) * 0.95:
+                return response
+            response.set_data(compressed)
+            response.headers['Content-Encoding'] = 'gzip'
+            response.headers['Content-Length'] = str(len(compressed))
+            # 缓存键需区分压缩与否，否则代理可能把 gzip 内容发给不支持的客户端
+            vary = response.headers.get('Vary')
+            if vary:
+                if 'accept-encoding' not in vary.lower():
+                    response.headers['Vary'] = vary + ', Accept-Encoding'
+            else:
+                response.headers['Vary'] = 'Accept-Encoding'
+        except Exception as e:
+            # 压缩失败必须原样返回，绝不影响业务响应
+            app.logger.debug(f"响应压缩失败: {str(e)}")
         return response
 
     # 请求日志中间件：仅记录动态请求，跳过静态资源（性能优化）

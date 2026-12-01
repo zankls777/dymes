@@ -361,56 +361,66 @@ def db_file_rows():
 
     返回每文件：source_file / record_date / record_len(明细行数) /
     parts_len(有量品番数) / detail_sheets(批次徽章列表)。
+
+    C-9：聚合下推到 SQL（GROUP BY），避免把全表明细水合成 ORM 对象；
+    批次徽章用一次 distinct(文件, 批次) 查询还原，结果集量级远小于明细行。
     """
     from models.invest_record import InvestmentRecord
-    rows = (InvestmentRecord.query
-            .order_by(InvestmentRecord.record_date.desc(),
-                      InvestmentRecord.source_file)
-            .all())
-    files = {}
-    for r in rows:
-        key = r.source_file or "(未知文件)"
-        f = files.setdefault(key, {
-            "source_file": key, "record_date": r.record_date,
-            "rows": 0, "parts": set(), "batches": set(),
-        })
-        f["rows"] += 1
-        if r.part_no:
-            f["parts"].add(r.part_no)
-        if r.batch:
-            f["batches"].add(r.batch)
+    rows = (db.session.query(
+                InvestmentRecord.source_file,
+                db.func.max(InvestmentRecord.record_date).label("record_date"),
+                db.func.count().label("rows"),
+                # nullif 排除空串，保持与原 Python 侧 `if r.part_no` 的计数口径
+                db.func.count(db.func.distinct(
+                    db.func.nullif(InvestmentRecord.part_no, ""))).label("parts"),
+            ).group_by(InvestmentRecord.source_file)
+            .order_by(db.func.max(InvestmentRecord.record_date).desc(),
+                      InvestmentRecord.source_file).all())
+    # 文件 -> 批次集合（一次 distinct 查询，无需再扫明细）
+    batches_by_file = {}
+    for sf, batch in (db.session.query(InvestmentRecord.source_file,
+                                       InvestmentRecord.batch)
+                      .distinct().all()):
+        if batch:
+            batches_by_file.setdefault(sf or "(未知文件)", set()).add(batch)
     out = []
-    for f in files.values():
-        batches = sorted(f["batches"],
+    for sf, record_date, row_count, parts in rows:
+        key = sf or "(未知文件)"
+        batches = sorted(batches_by_file.get(key, ()),
                          key=lambda b: BATCHES.index(b) if b in BATCHES else 99)
         out.append({
-            "source_file": f["source_file"],
-            "record_date": f["record_date"],
-            "record_len": f["rows"],
-            "parts_len": len(f["parts"]),
+            "source_file": key,
+            "record_date": record_date,
+            "record_len": row_count or 0,
+            "parts_len": parts or 0,
             "detail_sheets": [{"name": b, "batch": b} for b in batches],
         })
     return out
 
 
 def db_totals():
-    """数据库全部已入库文件的总览合计（文件数/明细行数/有量品番数/总数量/总回路）。"""
+    """数据库全部已入库文件的总览合计（文件数/明细行数/有量品番数/总数量/总回路）。
+
+    C-9：改为单条聚合查询一次取齐；不再内部调用 db_file_rows()，
+    避免每次进入页面都重复做一遍全表 ORM 水合。
+    """
     from models.invest_record import InvestmentRecord
-    files = db_file_rows()
-    parts = (InvestmentRecord.query
-             .with_entities(InvestmentRecord.part_no).distinct().count())
-    qty = (InvestmentRecord.query
-           .with_entities(db.func.coalesce(
-               db.func.sum(InvestmentRecord.qty), 0)).scalar() or 0)
-    circuits = (InvestmentRecord.query
-                .with_entities(db.func.coalesce(
-                    db.func.sum(InvestmentRecord.total_circuits), 0)).scalar() or 0)
+    files, rows, parts, qty, circuits = (db.session.query(
+        # 文件数与 db_file_rows 的分组口径一致：NULL 与空串都归为「未知文件」
+        db.func.count(db.func.distinct(
+            db.func.coalesce(InvestmentRecord.source_file, ""))),
+        db.func.count(),
+        db.func.count(db.func.distinct(
+            db.func.nullif(InvestmentRecord.part_no, ""))),
+        db.func.coalesce(db.func.sum(InvestmentRecord.qty), 0),
+        db.func.coalesce(db.func.sum(InvestmentRecord.total_circuits), 0),
+    ).one())
     return {
-        "files": len(files),
-        "rows": sum(f["record_len"] for f in files),
-        "parts": parts,
-        "qty": qty,
-        "circuits": circuits,
+        "files": files or 0,
+        "rows": rows or 0,
+        "parts": parts or 0,
+        "qty": qty or 0,
+        "circuits": circuits or 0,
     }
 
 
@@ -487,17 +497,21 @@ def upload_calendar(year=None, month=None):
     today = date.today()
     y = int(year) if year else today.year
     m = int(month) if month else today.month
-    dates = {r[0] for r in InvestmentRecord.query.with_entities(
-        InvestmentRecord.record_date).distinct().all()}
+    # C-9：一次 distinct(日期, 文件) 查询同时推导「有上传的日期」与「日期->文件」，
+    # 替代此前 2 次独立全表扫描（dates + rows）。
+    pairs = (db.session.query(InvestmentRecord.record_date,
+                              InvestmentRecord.source_file)
+             .distinct().all())
+    dates = {rd for rd, _ in pairs if rd}
     prefix = f"{y:04d}-{m:02d}"
     # 各日期 -> 文件名（用于日历双击跳转到对应文件入口）
-    rows = InvestmentRecord.query.with_entities(
-        InvestmentRecord.record_date, InvestmentRecord.source_file).all()
     files_by_date = {}
-    for rd, sf in rows:
-        files_by_date.setdefault(rd, [])
-        if sf and sf not in files_by_date[rd]:
-            files_by_date[rd].append(sf)
+    for rd, sf in pairs:
+        if not sf:
+            continue
+        lst = files_by_date.setdefault(rd, [])
+        if sf not in lst:
+            lst.append(sf)
     uploaded_days = sorted({int(d[8:10]) for d in dates if d.startswith(prefix)})
     first_wd, ndays = monthrange(y, m)          # 0=周一 ... 6=周日
     days = []
