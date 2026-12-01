@@ -33,7 +33,7 @@
             <div class="col-md-12">
                 <h2 class="mt-4 mb-2">RW图纸产出</h2>
                 <p class="text-muted mb-4" style="font-size:13px;">
-                    上传 RW 差异文件与 DXF 图纸（均可多份），系统按图纸文件名自动识别品番并标记回路：
+                    上传 RW 差异文件与图纸（DXF/DWG，均可多份），系统按图纸文件名自动识别品番并标记回路：
                     <span class="rc-legend">
                         <span><i class="box"></i>增加回路</span>
                         <span><i class="circle"></i>删除回路</span>
@@ -52,11 +52,11 @@
                     <div id="diffList"></div>
                 </div>
 
-                <!-- 步骤2：上传 DXF 图纸 -->
+                <!-- 步骤2：上传图纸（DWG 自动转 DXF） -->
                 <div class="rc-step">
-                    <div class="rc-step-title"><span class="rc-badge">2</span>上传 DXF 图纸（文件名需含品番，可多选）</div>
+                    <div class="rc-step-title"><span class="rc-badge">2</span>上传 DXF / DWG 图纸（文件名需含品番，可多选，DWG 自动转换）</div>
                     <div class="d-flex gap-2 mb-3">
-                        <input type="file" class="form-control form-control-sm" id="dxfFile" accept=".dxf" multiple style="max-width:420px;">
+                        <input type="file" class="form-control form-control-sm" id="dxfFile" accept=".dxf,.dwg" multiple style="max-width:420px;">
                         <button type="button" class="btn btn-sm btn-outline-primary" id="uploadBtn">
                             <i class="fa fa-upload me-1"></i>上传
                         </button>
@@ -253,7 +253,7 @@
         // ---- 批量生成 ----
         document.getElementById('genBtn').addEventListener('click', async function () {
             if (!selDiffs.size) { alert('请先上传并勾选 RW 差异文件'); return; }
-            if (!selDxfs.size) { alert('请先上传并勾选 DXF 图纸'); return; }
+            if (!selDxfs.size) { alert('请先上传并勾选图纸'); return; }
 
             const btn = this;
             btn.disabled = true;

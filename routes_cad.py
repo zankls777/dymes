@@ -26,7 +26,7 @@ cad_bp = Blueprint('cad', __name__)
 # 存储根目录（相对项目 instance 目录）
 SUBDIR = 'rw_cad'
 
-_DXF_EXT = {'.dxf'}
+_DXF_EXT = {'.dxf', '.dwg'}   # DWG 上传后自动转 DXF，下游统一按 DXF 处理
 _XLS_EXT = {'.xlsx', '.xls'}
 
 # 差异表中列出增减回路号的列名
@@ -204,6 +204,15 @@ def rw_cad_page():
 
 # ---------------------------------------------------------------- 差异文件
 
+def _convert_dwg_to_dxf(dwg_path, dxf_path):
+    """用 ezdwg 把 DWG 转成 DXF（支持 R13~R2018），供标记流程统一读取。"""
+    import ezdwg   # 延迟导入：仅 DWG 上传需要，缺失时不影响 DXF 流程
+
+    ezdwg.to_dxf(dwg_path, dxf_path)
+    if not os.path.isfile(dxf_path) or os.path.getsize(dxf_path) == 0:
+        raise RuntimeError('转换结果为空')
+
+
 def _save_uploads(field, exts, kind):
     """保存上传文件到指定子目录，返回 (已保存列表, 错误列表)。
 
@@ -222,6 +231,25 @@ def _save_uploads(field, exts, kind):
         stored = '%s_%s%s' % (_safe_name(os.path.splitext(f.filename)[0]), stamp, ext)
         path = os.path.join(_sub(kind), stored)
         f.save(path)
+        if ext == '.dwg':
+            # DWG 无法被 ezdxf 直接读取：先落盘再转同名 DXF，成功后删除源 DWG
+            dxf_path = os.path.splitext(path)[0] + '.dxf'
+            try:
+                _convert_dwg_to_dxf(path, dxf_path)
+            except ImportError:
+                os.remove(path)
+                errors.append({'filename': f.filename, 'error': '服务器缺少 DWG 转换依赖（ezdwg）'})
+                continue
+            except Exception as e:
+                current_app.logger.error('DWG 转 DXF 失败 %s: %s' % (f.filename, e), exc_info=True)
+                if os.path.isfile(path):
+                    os.remove(path)
+                if os.path.isfile(dxf_path):
+                    os.remove(dxf_path)
+                errors.append({'filename': f.filename, 'error': 'DWG 转换失败：%s' % e})
+                continue
+            os.remove(path)
+            stored, path = os.path.basename(dxf_path), dxf_path
         saved.append({'file_id': stored, 'filename': f.filename, 'path': path})
     return saved, errors
 
@@ -265,7 +293,7 @@ def api_upload_diff():
 
 @cad_bp.route('/api/rw_cad/upload', methods=['POST'])
 def api_upload():
-    """上传 DXF 图纸（可多份，临时保存 7 天）。"""
+    """上传图纸（DXF 或 DWG，可多份，临时保存于当前批次）。DWG 自动转 DXF。"""
     err = _guard()
     if err:
         return err
@@ -287,7 +315,7 @@ def api_upload():
             continue
         if 'SECTION' not in head.upper():
             os.remove(item['path'])
-            errors.append({'filename': item['filename'], 'error': '不是有效的 DXF'})
+            errors.append({'filename': item['filename'], 'error': '不是有效的图纸（DXF/DWG）'})
             continue
         results.append({
             'file_id': item['file_id'],
