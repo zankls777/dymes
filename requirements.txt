@@ -26,7 +26,6 @@ aiofiles>=25.1.0
 openpyxl>=3.1.5
 xlrd>=2.0.2           # .xls 旧格式读取（上传回退）
 ezdxf>=1.4.4          # DXF 图纸读写（RW 图纸产出：回路标记）
-ezdwg>=0.22.0         # DWG 转 DXF（RW 图纸产出：直接上传 DWG，R13~R2018）
 
 # ---- 图片码识别 / OCR（离线，utils/image_code_reader.py 使用）----
 # 四件套必须装到「运行服务的同一解释器」，缺任何一个拍照识别会全字段「未识别」

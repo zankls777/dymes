@@ -204,11 +204,87 @@ def rw_cad_page():
 
 # ---------------------------------------------------------------- 差异文件
 
-def _convert_dwg_to_dxf(dwg_path, dxf_path):
-    """用 ezdwg 把 DWG 转成 DXF（支持 R13~R2018），供标记流程统一读取。"""
-    import ezdwg   # 延迟导入：仅 DWG 上传需要，缺失时不影响 DXF 流程
+def _oda_converter_path():
+    """定位 ODA File Converter（保真度最高），找不到返回 None。
 
-    ezdwg.to_dxf(dwg_path, dxf_path)
+    查找顺序：环境变量 ODA_CONVERTER → PATH → 常见安装目录。
+    """
+    import glob
+
+    env = os.environ.get('ODA_CONVERTER', '').strip()
+    if env and os.path.isfile(env):
+        return env
+    for name in ('ODAFileConverter', 'ODAFileConverter.exe'):
+        hit = shutil.which(name)
+        if hit:
+            return hit
+    patterns = [
+        r'C:\Program Files\ODA\ODAFileConverter*\ODAFileConverter.exe',
+        r'C:\Program Files (x86)\ODA\ODAFileConverter*\ODAFileConverter.exe',
+        '/usr/bin/ODAFileConverter',
+        '/opt/ODA*/ODAFileConverter',
+    ]
+    for pat in patterns:
+        hits = sorted(glob.glob(pat))
+        if hits:
+            return hits[-1]
+    return None
+
+
+def _convert_with_oda(converter, dwg_path, dxf_path):
+    """调用 ODA 命令行转换 DWG→DXF，保留块/图层/中文编码。"""
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix='oda_') as tmp:
+        src_dir = os.path.join(tmp, 'in')
+        dst_dir = os.path.join(tmp, 'out')
+        os.makedirs(src_dir)
+        os.makedirs(dst_dir)
+        shutil.copyfile(dwg_path, os.path.join(src_dir, os.path.basename(dwg_path)))
+        # 参数：输入目录 输出目录 输出版本 输出类型 递归 审核 文件过滤
+        cmd = [converter, src_dir, dst_dir, 'ACAD2018', 'DXF', '0', '1', '*.DWG']
+        proc = subprocess.run(cmd, capture_output=True, timeout=180)
+        outs = [n for n in os.listdir(dst_dir) if n.lower().endswith('.dxf')]
+        if not outs:
+            msg = (proc.stderr or proc.stdout or b'').decode('utf-8', 'ignore').strip()
+            raise RuntimeError('ODA 转换失败：%s' % (msg[:200] or '未生成 DXF'))
+        shutil.move(os.path.join(dst_dir, outs[0]), dxf_path)
+
+
+def _convert_via_service(service_url, dwg_path, dxf_path):
+    """把 DWG 发给转换容器（HTTP 服务）取回 DXF，用于 NAS 无法本地装 ODA 的场景。"""
+    import requests
+
+    url = service_url.rstrip('/') + '/convert'
+    with open(dwg_path, 'rb') as fh:
+        resp = requests.post(url, data=fh, timeout=180,
+                             headers={'Content-Type': 'application/octet-stream'})
+    if resp.status_code != 200:
+        detail = (resp.text or '').strip()[:200]
+        raise RuntimeError('转换服务返回 %s：%s' % (resp.status_code, detail or '无响应内容'))
+    with open(dxf_path, 'wb') as fh:
+        fh.write(resp.content)
+
+
+def _convert_dwg_to_dxf(dwg_path, dxf_path):
+    """DWG→DXF：本地 ODA → 转换容器（DWG_CONVERT_URL）→ 明确报错。
+
+    不使用内置 ezdwg 兜底：它会丢失标注、错位并导致中文乱码。
+    """
+    converter = _oda_converter_path()
+    if converter:
+        _convert_with_oda(converter, dwg_path, dxf_path)
+    else:
+        service = os.environ.get('DWG_CONVERT_URL', '').strip()
+        if not service:
+            raise RuntimeError('未安装 ODA 转换器，也未配置转换容器（DWG_CONVERT_URL）；'
+                               '请在 CAD 中另存为 DXF 后上传')
+        try:
+            _convert_via_service(service, dwg_path, dxf_path)
+        except Exception as e:
+            current_app.logger.error('DWG 转换服务调用失败 %s: %s', service, e)
+            raise RuntimeError('DWG 转换服务不可用（%s）；请检查转换容器，或先另存为 DXF 后上传' % e)
     if not os.path.isfile(dxf_path) or os.path.getsize(dxf_path) == 0:
         raise RuntimeError('转换结果为空')
 
@@ -236,17 +312,13 @@ def _save_uploads(field, exts, kind):
             dxf_path = os.path.splitext(path)[0] + '.dxf'
             try:
                 _convert_dwg_to_dxf(path, dxf_path)
-            except ImportError:
-                os.remove(path)
-                errors.append({'filename': f.filename, 'error': '服务器缺少 DWG 转换依赖（ezdwg）'})
-                continue
             except Exception as e:
                 current_app.logger.error('DWG 转 DXF 失败 %s: %s' % (f.filename, e), exc_info=True)
                 if os.path.isfile(path):
                     os.remove(path)
                 if os.path.isfile(dxf_path):
                     os.remove(dxf_path)
-                errors.append({'filename': f.filename, 'error': 'DWG 转换失败：%s' % e})
+                errors.append({'filename': f.filename, 'error': str(e)})
                 continue
             os.remove(path)
             stored, path = os.path.basename(dxf_path), dxf_path

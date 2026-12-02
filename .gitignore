@@ -42,6 +42,12 @@ __pycache__/
 # ---------- 离线部署依赖包（体积大，随包单独拷贝，不入库）----------
 scripts/offline_deploy/pkgs/
 scripts/offline_deploy/installers/
+# ODA 安装包与导出的镜像（授权限制 + 体积大，不入库）
+scripts/dwg_converter/*.deb
+scripts/dwg_converter/*.rpm
+scripts/dwg_converter/*.AppImage
+scripts/dwg_converter/*.tar.gz
+scripts/dwg_converter/*.tar
 
 # ---------- 编辑器 / 系统 ----------
 .vscode/*
