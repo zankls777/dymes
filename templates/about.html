@@ -266,6 +266,8 @@
         let updateStartTs = 0;
         let lastStage = 'check';
         let stepDefs = [];
+        let serverStartedAt = '';   // 当前进程的启动时间
+        let beforeStartedAt = '';   // 更新前的进程启动时间，用于确认服务真的重启过
 
         function esc(v) {
             return String(v == null ? '' : v)
@@ -305,6 +307,7 @@
                 $('hostname').textContent = data.hostname || '-';
                 $('platform').textContent = data.platform || '-';
                 $('startedAt').textContent = data.started_at || '-';
+                serverStartedAt = data.started_at || '';
                 $('dbPath').textContent = data.db_path || '-';
                 $('commitShort').textContent = data.commit_short || '未记录';
                 $('commitDate').textContent = data.commit_date || '';
@@ -390,7 +393,8 @@
             $('progressBar').style.width = percent + '%';
             $('progressPercent').textContent = percent + '%';
             if (stageText) $('stageText').textContent = stageText;
-            if (message) $('progressMsg').textContent = message;
+            // 空消息也要清空，避免残留上一步的“正在替换文件 x/y”
+            $('progressMsg').textContent = message || '';
             if (stageKey) {
                 // 失败时保留出错前的阶段，便于把红色标记落在实际失败步骤上
                 if (stageKey !== 'error') lastStage = stageKey;
@@ -423,27 +427,35 @@
             log('更新失败：' + message);
         }
 
-        // 更新成功后轮询服务是否恢复；恢复即刷新页面
-        function waitServerBack(tries) {
+        // 更新成功后轮询服务是否恢复；确认进程已更换后再刷新页面
+        function waitServerBack(tries, maxTries) {
+            const limit = maxTries || 80;
             updateTimer = setTimeout(async function () {
                 try {
                     const resp = await fetch('/api/about/info?t=' + Date.now(), { cache: 'no-store' });
                     if (resp.ok) {
                         const data = await resp.json();
                         if (data.success) {
-                            clearInterval(elapsedTimer);
-                            setProgress(100, '已上线', '服务已重启，正在刷新页面...', 'done');
-                            setState('更新完成，服务已重启', 'text-success');
-                            setTimeout(() => window.location.reload(), 1200);
-                            return;
+                            // 启动时间变化（或未取到快照）才认为服务真的重启过
+                            const changed = !beforeStartedAt || !data.started_at ||
+                                            data.started_at !== beforeStartedAt;
+                            if (changed) {
+                                clearInterval(elapsedTimer);
+                                setProgress(100, '已上线', '服务已重启，正在刷新页面...', 'done');
+                                setState('更新完成，服务已重启', 'text-success');
+                                setTimeout(() => window.location.reload(), 1200);
+                                return;
+                            }
+                            // 旧进程仍在响应：自动重启尚未生效，继续等待
+                            setProgress(95, '等待重启', '文件已更新，等待服务重启...', 'restart');
                         }
                     }
                 } catch (e) { /* 服务重启中，继续等待 */ }
-                if (tries >= 80) {
+                if (tries >= limit) {
                     onUpdateError('等待服务恢复超时，请手动刷新或检查 logs/update_restart.log');
                     return;
                 }
-                waitServerBack(tries + 1);
+                waitServerBack(tries + 1, limit);
             }, 2000);
         }
 
@@ -465,9 +477,27 @@
                         waitServerBack(0);
                         return;
                     }
+                    // 状态回到初始值：说明响应已来自重启后的新进程
+                    if (data.stage === 'idle') {
+                        waitServerBack(0);
+                        return;
+                    }
                     if (!data.running) {
                         if (data.stage === 'error') {
                             onUpdateError(data.error || data.message || '更新失败');
+                            return;
+                        }
+                        // 文件已替换但没进入重启阶段：说明自动重启未发生，
+                        // 必须明确提示手动重启，避免页面静默停在 100% 却不生效
+                        const result = data.result || {};
+                        if (result.updated) {
+                            const tip = data.message || '文件已更新，需要重启服务后生效';
+                            setProgress(100, '需要重启', tip, 'done');
+                            setState(tip + '（请执行 bash start.sh --restart 后刷新页面）', 'text-warning');
+                            log(tip);
+                            resetButtons();
+                            loadHistory();
+                            loadInfo();
                             return;
                         }
                         setProgress(100, '已完成', data.message, 'done');
@@ -501,6 +531,8 @@
             $('progressPanel').classList.remove('d-none');
             $('verFrom').textContent = currentCommit || '-';
             $('verTo').textContent = '最新';
+            // 记录更新前的进程启动时间，用于重启后确认已是新进程
+            beforeStartedAt = serverStartedAt;
             updateStartTs = Date.now();
             startElapsed();
             buildSteps(currentMode);

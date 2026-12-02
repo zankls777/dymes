@@ -873,7 +873,11 @@ def _run_update_task():
             _set_progress('restart', 95, '更新完成，正在重启服务...', result=result)
             ok, message = schedule_restart()
             if not ok:
-                _set_progress('done', 100, '更新完成，但自动重启失败：' + message,
+                # 文件已替换但自动重启没起来：标记 restart_required，
+                # 前端据此显示“需要重启”，避免静默停在 100% 却不生效
+                result = dict(result, restart_required=True, restart_error=message)
+                _set_progress('done', 100,
+                              '更新完成，但服务未能自动重启，请执行 bash start.sh --restart 后刷新页面',
                               running=False, result=result, error=message)
         else:
             _set_progress('done', 100, result.get('message') or '已是最新版本',
