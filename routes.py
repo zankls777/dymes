@@ -12246,6 +12246,31 @@ def _fts5_count(table_name, field, value):
     return _bounded_count(sql, {'match': match_clause})
 
 
+def _prefix_fuzzy_page(table_name, column_names, field, value, page, per_page):
+    """前缀通配 LIKE 'xxx%' 走 INDEXED BY NOCASE 索引，毫秒级返回数据页。
+
+    后缀通配（LIKE 'xxx%'）能命中 B-tree 索引的 range scan，不需要全表扫；
+    前后都通配（LIKE '%xxx%'）时索引失效，此函数直接返回 None 让上层走兜底。
+    """
+    index_name = _NOCASE_ACTIVE_INDEXES.get(table_name, {}).get(field)
+    if not index_name:
+        return None
+    # 转义 LIKE 通配符后在末尾追加单通配（前缀模式）
+    escaped = str(value).replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_')
+    pattern = escaped + '%'
+    sql = (
+        f"SELECT {', '.join(column_names)} FROM {table_name} INDEXED BY {index_name} "
+        f"WHERE deleted = 0 AND is_frozen = 0 "
+        f"AND {field} COLLATE NOCASE LIKE :pattern "
+        f"ORDER BY {field} COLLATE NOCASE, id LIMIT :limit OFFSET :offset"
+    )
+    return _bounded_rows(sql, {
+        'pattern': pattern,
+        'limit': per_page,
+        'offset': (page - 1) * per_page,
+    })
+
+
 def _indexed_fuzzy_page(table_name, column_names, field, value, page, per_page):
     """用 INDEXED BY 强制扫描字段的 NOCASE 部分索引取一页数据；超时返回 None。
 
@@ -12270,21 +12295,28 @@ def _indexed_fuzzy_page(table_name, column_names, field, value, page, per_page):
 
 
 def _fuzzy_count(table_name, model, field, value, count_cache_key):
-    """模糊匹配计数：优先 FTS5 trigram（毫秒级子串匹配），兜底 LIKE/INDEXED BY。"""
+    """模糊匹配计数：优先 FTS5 trigram，其次前缀通配索引，兜底全子串。"""
     # 先走 FTS5 子查询 COUNT（毫秒级）
     fts_total = _fts5_count(table_name, field, value)
     if fts_total is not None:
         query_cache_manager.set_count(count_cache_key, fts_total, ttl=_COUNT_TTL)
         return fts_total
-    # FTS5 不可用时 fallback LIKE（有 NOCASE 索引走 INDEXED BY LIKE 'xxx%'）
+
+    # 前缀通配 COUNT：LIKE 'xxx%' 走 INDEXED BY，后缀通配可命中索引
     index_name = _NOCASE_ACTIVE_INDEXES.get(table_name, {}).get(field)
     if index_name:
+        escaped = str(value).replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_')
         sql = (
             f"SELECT COUNT(*) FROM {table_name} INDEXED BY {index_name} "
             f"WHERE deleted = 0 AND is_frozen = 0 "
             f"AND {field} COLLATE NOCASE LIKE :pattern"
         )
-        return _cached_count(count_cache_key, sql, {'pattern': _like_pattern(value)})
+        prefix_total = _bounded_count(sql, {'pattern': escaped + '%'})
+        if prefix_total and prefix_total > 0:
+            query_cache_manager.set_count(count_cache_key, prefix_total, ttl=_COUNT_TTL)
+            return prefix_total
+
+    # 兜底：普通 LIKE '%xxx%'（不用 INDEXED BY，SQLite 自己选计划）
     count_stmt = (db.session.query(func.count(model.id))
                   .filter(model.deleted == False, model.is_frozen == False,
                           _fuzzy_search_expr(getattr(model, field), value)).statement)
@@ -12317,21 +12349,26 @@ def _single_field_page(model, table_name, columns, column_names,
             if eq_total:
                 return [], eq_total, False
 
-    if _NOCASE_ACTIVE_INDEXES.get(table_name, {}).get(field):
-        # 有 NOCASE 索引 → 优先 FTS5（毫秒级子串匹配），兜底 INDEXED BY LIKE 'xxx%'（后缀通配走索引）
-        # 不再直接用 _indexed_fuzzy_page — LIKE '%xxx%' 前缀通配让索引失效，还是全表扫
-        fuzzy_items = _fts5_page(table_name, column_names, field, value, page, per_page)
-        if fuzzy_items is None:
-            fuzzy_items = _indexed_fuzzy_page(table_name, column_names, field, value, page, per_page)
-    else:
-        # 无 NOCASE 索引 → 先走 FTS5，不可用时兜底 LIKE '%xxx%'
-        fuzzy_items = _fts5_page(table_name, column_names, field, value, page, per_page)
-        if fuzzy_items is None:
-            fuzzy_query = (db.session.query(*columns)
-                           .filter(*base_filters, _fuzzy_search_expr(column, value))
-                           .order_by(model.id)
-                           .offset(offset).limit(per_page))
-            fuzzy_items = _bounded_rows(fuzzy_query.statement)
+    # 统一的模糊搜索顺序（覆盖有/无 NOCASE 索引两种情况）：
+    # 1) FTS5 trigram 子串匹配（毫秒级，前提：数据库已建 FTS5 表）
+    # 2) 前缀通配 LIKE 'xxx%' — 若有 NOCASE 索引可命中，避免全表扫
+    # 3) 全子串 LIKE '%xxx%' — SQLite 自动选择执行计划；**不强制 INDEXED BY**，
+    #    因为前后通配让索引失效，强制扫完整个 NOCASE 索引反而更慢
+    fuzzy_items = _fts5_page(table_name, column_names, field, value, page, per_page)
+
+    if fuzzy_items is None and _NOCASE_ACTIVE_INDEXES.get(table_name, {}).get(field):
+        # 前缀通配快路径：INDEXED BY + LIKE 'xxx%'，后缀通配可命中 B-tree 索引
+        prefix_items = _prefix_fuzzy_page(table_name, column_names, field, value, page, per_page)
+        if prefix_items is not None and prefix_items:
+            fuzzy_items = prefix_items
+
+    if fuzzy_items is None:
+        # 兜底：普通 LIKE '%xxx%'（不用 INDEXED BY，SQLite 自己选计划）
+        fuzzy_query = (db.session.query(*columns)
+                       .filter(*base_filters, _fuzzy_search_expr(column, value))
+                       .order_by(model.id)
+                       .offset(offset).limit(per_page))
+        fuzzy_items = _bounded_rows(fuzzy_query.statement)
 
     if fuzzy_items is None:
         # 数据页查询超时：不再做计数，直接按「查询超时」降级返回
