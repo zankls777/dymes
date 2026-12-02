@@ -23,6 +23,7 @@ BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_PORT=5004
 PORT="$DEFAULT_PORT"
 NO_BROWSER=false
+RESTART=false
 TIMEOUT=90
 LOG_FILE="$BASE_DIR/server.log"
 VENV_DIR="$BASE_DIR/.venv"
@@ -46,6 +47,7 @@ BOM3 资料管理系统 - 一键启动脚本 (Linux)
 选项:
     --port <端口号>       指定服务端口 (默认: $DEFAULT_PORT)
     --no-browser          启动后不自动打开浏览器
+    --restart             服务已运行时先停止再重启（用于使新环境变量生效）
     --timeout <秒数>      等待服务就绪超时秒数 (默认: 90)
     --help, -h            显示此帮助信息
 
@@ -53,6 +55,7 @@ BOM3 资料管理系统 - 一键启动脚本 (Linux)
     bash start.sh                     # 一键启动
     bash start.sh --port 8080         # 指定端口 8080
     bash start.sh --no-browser        # 不自动打开浏览器
+    bash start.sh --restart           # 重启服务（加载最新环境变量）
 EOF
 }
 
@@ -69,6 +72,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-browser)
             NO_BROWSER=true
+            shift
+            ;;
+        --restart)
+            RESTART=true
             shift
             ;;
         --timeout)
@@ -120,6 +127,23 @@ is_server_up() {
         # 回退: 使用 bash 内建 /dev/tcp
         (echo > /dev/tcp/127.0.0.1/"$port") 2>/dev/null
         return $?
+    fi
+}
+
+# 探测本机 DWG 转换容器（127.0.0.1:8099），可用时返回服务地址，否则返回空。
+# 依次尝试 curl / wget / 项目 Python，兼容群晖等未安装 curl 的环境。
+detect_dwg_service() {
+    local url="http://127.0.0.1:8099/health" resp=""
+    if command -v curl &>/dev/null; then
+        resp="$(curl -sf --max-time 2 "$url" 2>/dev/null || true)"
+    elif command -v wget &>/dev/null; then
+        resp="$(wget -q -O - --timeout=2 "$url" 2>/dev/null || true)"
+    else
+        resp="$("$PYTHON" -c "import urllib.request;print(urllib.request.urlopen('$url', timeout=2).read().decode())" 2>/dev/null || true)"
+    fi
+    # 必须同时满足 ok 与 exists，说明容器内 ODA 可执行文件已就位
+    if [[ "$resp" == *'"ok": true'* && "$resp" == *'"exists": true'* ]]; then
+        echo "http://127.0.0.1:8099"
     fi
 }
 
@@ -292,6 +316,9 @@ fi
 echo -e "      依赖检查: ${GREEN}OK${NC}"
 echo ""
 
+# 启动前探测转换容器，供后面注入 DWG_CONVERT_URL 使用
+DWG_URL_AUTO="$(detect_dwg_service)"
+
 # [2/5] 检查端口
 echo -e "${CYAN}[2/5]${NC} 检查端口 $PORT..."
 
@@ -300,9 +327,16 @@ EXISTING_PIDS=($(find_port_pids "$PORT"))
 if [[ ${#EXISTING_PIDS[@]} -gt 0 ]]; then
     echo "      端口 $PORT 已被占用 (PID: ${EXISTING_PIDS[*]})"
 
-    # 检查是否是我们的服务
-    if is_server_up "$PORT"; then
+    # 检查是否是我们的服务：非 --restart 时直接复用，--restart 或端口被他人占用时先停止
+    if is_server_up "$PORT" && ! $RESTART; then
         echo -e "      ${GREEN}检测到服务已在运行中${NC}"
+        # 已在运行的进程不会加载新环境变量，这里给出状态与生效方式
+        if [[ -n "$DWG_URL_AUTO" ]]; then
+            echo "      DWG 转换服务: ${GREEN}已就绪${NC} ($DWG_URL_AUTO)"
+            echo -e "      ${YELLOW}[提示]${NC} 若当前服务未加载该配置，请执行: bash start.sh --restart"
+        else
+            echo -e "      ${YELLOW}[提示]${NC} 未探测到 DWG 转换服务 (127.0.0.1:8099)"
+        fi
         echo ""
 
         echo -e "${CYAN}[3/5]${NC} 跳过启动 (服务已运行)"
@@ -323,29 +357,30 @@ if [[ ${#EXISTING_PIDS[@]} -gt 0 ]]; then
             open_browser "$PORT"
         fi
         exit 0
+    elif is_server_up "$PORT"; then
+        echo "      --restart: 停止现有服务后重新启动..."
     else
         echo "      端口被其他程序占用，尝试停止旧服务..."
-        # 调用 stop.sh 或直接 kill
-        for pid in "${EXISTING_PIDS[@]}"; do
-            kill "$pid" 2>/dev/null || true
-        done
-        sleep 2
-        # 检查是否释放
-        REMAINING=($(find_port_pids "$PORT"))
-        if [[ ${#REMAINING[@]} -gt 0 ]]; then
-            for pid in "${REMAINING[@]}"; do
-                kill -9 "$pid" 2>/dev/null || true
-            done
-            sleep 1
-        fi
-        # 最终检查
-        FINAL=($(find_port_pids "$PORT"))
-        if [[ ${#FINAL[@]} -gt 0 ]]; then
-            echo -e "      ${RED}[错误]${NC} 端口 $PORT 仍被占用，请手动释放"
-            exit 1
-        fi
-        echo "      旧服务已停止"
     fi
+
+    # 统一停止旧进程（先 kill，2 秒后仍在则 kill -9）
+    for pid in "${EXISTING_PIDS[@]}"; do
+        kill "$pid" 2>/dev/null || true
+    done
+    sleep 2
+    REMAINING=($(find_port_pids "$PORT"))
+    if [[ ${#REMAINING[@]} -gt 0 ]]; then
+        for pid in "${REMAINING[@]}"; do
+            kill -9 "$pid" 2>/dev/null || true
+        done
+        sleep 1
+    fi
+    FINAL=($(find_port_pids "$PORT"))
+    if [[ ${#FINAL[@]} -gt 0 ]]; then
+        echo -e "      ${RED}[错误]${NC} 端口 $PORT 仍被占用，请手动释放"
+        exit 1
+    fi
+    echo "      旧服务已停止"
 else
     echo -e "      端口空闲: ${GREEN}OK${NC}"
 fi
@@ -365,15 +400,8 @@ export FLASK_CONFIG=production
 export PYTHONUNBUFFERED=1
 
 # DWG→DXF 转换服务（可选）：本机装有 ODA 时由 routes_cad 直接调用，无需配置；
-# 否则若转换容器已在 127.0.0.1:8099 就绪，则注入服务地址供 DWG 上传时调用。
-# 探测失败保持未设置，不阻断正常启动。
-export DWG_CONVERT_URL="${DWG_CONVERT_URL:-}"
-if [[ -z "$DWG_CONVERT_URL" ]]; then
-    if command -v curl &>/dev/null \
-        && curl -sf --max-time 2 "http://127.0.0.1:8099/health" 2>/dev/null | grep -q '"ok": *true'; then
-        export DWG_CONVERT_URL="http://127.0.0.1:8099"
-    fi
-fi
+# 否则使用启动前探测到的转换容器地址（127.0.0.1:8099）。
+export DWG_CONVERT_URL="${DWG_CONVERT_URL:-${DWG_URL_AUTO}}"
 if [[ -n "$DWG_CONVERT_URL" ]]; then
     echo "      DWG 转换服务: $DWG_CONVERT_URL"
 fi
