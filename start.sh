@@ -364,6 +364,20 @@ fi
 export FLASK_CONFIG=production
 export PYTHONUNBUFFERED=1
 
+# DWG→DXF 转换服务（可选）：本机装有 ODA 时由 routes_cad 直接调用，无需配置；
+# 否则若转换容器已在 127.0.0.1:8099 就绪，则注入服务地址供 DWG 上传时调用。
+# 探测失败保持未设置，不阻断正常启动。
+export DWG_CONVERT_URL="${DWG_CONVERT_URL:-}"
+if [[ -z "$DWG_CONVERT_URL" ]]; then
+    if command -v curl &>/dev/null \
+        && curl -sf --max-time 2 "http://127.0.0.1:8099/health" 2>/dev/null | grep -q '"ok": *true'; then
+        export DWG_CONVERT_URL="http://127.0.0.1:8099"
+    fi
+fi
+if [[ -n "$DWG_CONVERT_URL" ]]; then
+    echo "      DWG 转换服务: $DWG_CONVERT_URL"
+fi
+
 # 预编译 .pyc：把源码字节码缓存提前生成，减少首次冷启动时逐模块编译的开销。
 # 增量执行（已最新的文件会被跳过），失败不阻断启动。
 echo "      预编译字节码..."
