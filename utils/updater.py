@@ -25,6 +25,7 @@ import threading
 import time
 from datetime import datetime
 from urllib.parse import urlparse
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 GITHUB_OWNER = 'zankls777'
@@ -292,7 +293,11 @@ def _network_env(extra=None):
 
 
 def test_proxy(value=None):
-    """测试代理连通性：GitHub 可达即成功，否则尝试 Gitee。"""
+    """测试代理连通性：以检查更新实际使用的提交接口为准。
+
+    说明：只要收到目标站点的 HTTP 响应（包括 403 限流、404 仓库不存在），
+    就说明代理转发链路正常；只有连接失败/超时才判定代理不可用。
+    """
     try:
         proxy = normalize_proxy(value) if value is not None else get_proxy()
     except ValueError as exc:
@@ -301,14 +306,23 @@ def test_proxy(value=None):
         return {'ok': False, 'message': '尚未配置代理地址'}
     opener = _proxy_opener(proxy)
     headers = {'User-Agent': 'BOM3-Updater', 'Accept': 'application/json'}
-    targets = [('GitHub', 'https://api.github.com'),
-               ('Gitee', 'https://gitee.com/api/v5/version')]
+    # 使用真实提交接口，避免用不存在的地址（如 /api/v5/version）造成误报
+    targets = [('GitHub', GITHUB_COMMIT_API), ('Gitee', GITEE_COMMIT_API)]
     errors = []
     for label, url in targets:
         try:
             with opener.open(Request(url, headers=headers), timeout=10) as resp:
                 return {'ok': True,
                         'message': f'代理可用：{label} 已连通（HTTP {resp.status}）'}
+        except HTTPError as exc:
+            # 能拿到状态码说明代理转发正常；403 多为共享出口 IP 触发 GitHub 限流
+            if exc.code == 403 and 'rate limit' in str(exc).lower():
+                return {'ok': True,
+                        'message': f'代理可用：{label} 已连通（API 限流，检查更新会自动回退 Gitee）'}
+            if exc.code in (401, 403, 404):
+                return {'ok': True,
+                        'message': f'代理可用：{label} 已连通（HTTP {exc.code}）'}
+            errors.append(f'{label}: HTTP {exc.code}')
         except Exception as exc:
             errors.append(f'{label}: {str(exc)[:120]}')
     return {'ok': False, 'message': '代理不可用：' + '；'.join(errors)}
