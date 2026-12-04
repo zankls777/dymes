@@ -1,28 +1,24 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""为 sub_list / usage_list 建立 FTS5 trigram 全文索引表，用于毫秒级子串模糊搜索。
+"""为 sub_list / usage_list 建立 FTS5 trigram 全文索引表（命令行入口）。
 
-根因背景：
-  原始 routes.py 里 _FTS5_TABLES 已引用 sub_list_fts / usage_list_fts 两张虚拟表，
-  但从未创建；FTS5 不存在时搜索回退到 INDEXED BY + LIKE '%xxx%'，前后通配让
-  NOCASE 索引失效，百万行机械盘下被迫全表扫 → 8s 超时返回空页。
+核心建表/回填/触发器逻辑已下沉到 utils/fts_index.py，本脚本只负责：
+  - 定位数据库、解析命令行参数
+  - 打印进度
+  - 重建场景下收尾做一次 VACUUM
 
 使用方式（在项目根目录执行）：
   python scripts/build_fts_indexes.py                        # 默认找 instance/app.db，幂等（已存在则跳过）
   python scripts/build_fts_indexes.py --rebuild              # 强制删除并重建
   python scripts/build_fts_indexes.py --table sub_list       # 只建 sub_list
   python scripts/build_fts_indexes.py --db /path/to/bom.db  # 指定数据库路径
+  python scripts/build_fts_indexes.py --yes                  # 跳过确认（自动化场景）
 
-安全说明：
-  - 仅向 FTS5 虚拟表写入，不改主表 schema，不影响现有业务
-  - 回填走分块 INSERT + 每块 commit，避免 WAL 爆内存
-  - 结束后自动创建主表行级触发器，保证后续增删改同步到 FTS5
-  - 执行前建议先备份数据库（脚本会提示）
+安全说明：仅向 FTS5 虚拟表写入，不改主表 schema，不影响现有业务。
 """
 import os
 import sys
 import time
-import sqlite3
 import argparse
 
 # 把项目根目录加入 sys.path，方便直接 python scripts/xxx.py 执行
@@ -31,29 +27,7 @@ _ROOT = os.path.dirname(_HERE)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-
-# FTS5 表定义：虚拟表名、主表名、rowid 列、被索引的字段
-# id 用 UNINDEXED（trigram 不对主键建索引，省空间且匹配结果不依赖 id）
-_TABLES = [
-    {
-        'fts':    'sub_list_fts',
-        'main':   'sub_list',
-        'cols':   ['SubPno', 'EoKsc', 'VehicleType', 'SetCode', 'Circuit',
-                   'Wire', 'WireCode', 'Color', 'SQ',
-                   'Length_Cut', 'Length_Cut2',
-                   'Tml1', 'Tml2', 'Rel1', 'Rel2',
-                   'Seal1', 'Seal2', 'Remark1'],
-        'active': 'deleted = 0 AND is_frozen = 0',  # 仅回填活跃行
-    },
-    {
-        'fts':    'usage_list_fts',
-        'main':   'usage_list',
-        'cols':   ['SubPno', 'EoKsc', 'VehicleType',
-                   'Comp_Kind', 'Detail_Kind', 'KscPno',
-                   'Part_Name', 'Usage', 'Length'],
-        'active': 'deleted = 0 AND is_frozen = 0',
-    },
-]
+from utils import fts_index  # noqa: E402
 
 
 def _find_default_db():
@@ -74,151 +48,14 @@ def _find_default_db():
     return None
 
 
-def _ensure_wal_mode(con):
-    """开启 WAL + 调 page_size / mmap，让大数据库回填更快。"""
-    cur = con.execute('PRAGMA journal_mode=WAL')
-    mode = cur.fetchone()[0]
-    print(f"  journal_mode: {mode}")
-    con.execute('PRAGMA synchronous=NORMAL')
-    con.execute('PRAGMA page_size=4096')
-    db_size = os.path.getsize(con.execute('PRAGMA database_list').fetchone()[2])
-    con.execute(f'PRAGMA mmap_size={min(db_size, 3 * 1024 ** 3)}')
-
-
-def _fts_exists(con, fts_name):
-    """查询 sqlite_master 确认 FTS5 虚拟表是否已存在。"""
-    row = con.execute(
-        "SELECT type FROM sqlite_master WHERE type='table' AND name=?", (fts_name,)
-    ).fetchone()
-    return row is not None
-
-
-def _drop_triggers(con, main_name):
-    """清理旧触发器（重建前必须先删，否则会因为 FTS5 表被 DROP 而悬空）。"""
-    rows = con.execute(
-        "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE ?",
-        (f'fts_{main_name}_%',)
-    ).fetchall()
-    for (name,) in rows:
-        con.execute(f'DROP TRIGGER IF EXISTS "{name}"')
-
-
-def _create_fts_table(con, fts_name, cols):
-    """创建 FTS5 trigram 虚拟表（id 用 UNINDEXED，其余列被索引）。"""
-    col_ddl = ', '.join(['id UNINDEXED'] + cols)
-    sql = f'CREATE VIRTUAL TABLE "{fts_name}" USING fts5({col_ddl}, tokenizer=\'trigram\')'
-    con.execute(sql)
-
-
-def _backfill(con, cfg, chunk):
-    """分块把主表活跃行回填到 FTS5 表，带进度条。"""
-    main = cfg['main']
-    fts = cfg['fts']
-    cols = cfg['cols']
-    col_list_sql = ', '.join(cols)
-    sel_sql = f'SELECT id, {col_list_sql} FROM "{main}" WHERE {cfg["active"]} ORDER BY id'
-    ins_sql = (
-        f'INSERT INTO "{fts}"(rowid, {col_list_sql}) '
-        f'VALUES (:id, ' + ', '.join(f':{c}' for c in cols) + ')'
-    )
-
-    # 先查总数，用来算进度百分比
-    total = con.execute(
-        f'SELECT COUNT(*) FROM "{main}" WHERE {cfg["active"]}'
-    ).fetchone()[0]
+def _print_progress(main, done, total):
+    """回填进度回调：每 20000 行或完成时打印。"""
     if total == 0:
         print(f'  {main} 活跃行为 0，跳过回填')
-        return 0
-
-    print(f'  {main} 活跃行: {total:,} 行，分块: {chunk}，开始回填...')
-
-    cur = con.execute(sel_sql)
-    done = 0
-    t0 = time.time()
-    last_id = 0
-    buf = []
-    while True:
-        rows = cur.fetchmany(chunk)
-        if not rows:
-            break
-        for row in rows:
-            record = dict(zip(['id'] + cols, row))
-            buf.append(record)
-            last_id = record['id']
-        con.executemany(ins_sql, buf)
-        con.commit()
-        done += len(buf)
-        buf.clear()
-        # 每 20000 行或首次打印进度
-        if done % 20000 == 0 or done == total:
-            elapsed = time.time() - t0
-            rate = done / elapsed if elapsed > 0 else 0
-            pct = done * 100.0 / total
-            eta = (total - done) / rate if rate > 0 else 0
-            print(
-                f'    进度 {done:,}/{total:,} ({pct:5.1f}%) '
-                f'速度 {rate:,.0f}/s 剩余 {eta:.0f}s  '
-                f'最后 id={last_id}'
-            )
-    cur.close()
-
-    elapsed = time.time() - t0
-    print(f'  回填完成，{elapsed:.1f}s')
-    return done
-
-
-def _create_triggers(con, main_name, fts_name, cols):
-    """为已回填的 FTS5 表创建行级触发器，保证后续增删改同步。
-
-    - INSERT: 新行写入 FTS5
-    - DELETE: 从 FTS5 删除（按 rowid）
-    - UPDATE OF 字段列表：增量删除旧值 + 插入新值
-    """
-    col_list_sql = ', '.join(cols)
-    val_expr = ', '.join([f'NEW."{c}"' for c in cols])
-
-    # INSERT
-    con.execute(f'''
-        CREATE TRIGGER fts_{main_name}_insert AFTER INSERT ON "{main_name}"
-        WHEN (NEW.deleted = 0 AND NEW.is_frozen = 0)
-        BEGIN
-            INSERT INTO "{fts_name}"(rowid, {col_list_sql})
-            VALUES (NEW.id, {val_expr});
-        END
-    ''')
-
-    # DELETE
-    con.execute(f'''
-        CREATE TRIGGER fts_{main_name}_delete AFTER DELETE ON "{main_name}"
-        BEGIN
-            INSERT INTO "{fts_name}"("{fts_name}", rowid)
-            VALUES ('delete', OLD.id);
-        END
-    ''')
-
-    # UPDATE：仅当被索引字段、deleted、is_frozen 发生变化时触发
-    update_cols_sql = ', '.join([f'"{c}"' for c in cols] + ['deleted', 'is_frozen'])
-    con.execute(f'''
-        CREATE TRIGGER fts_{main_name}_update AFTER UPDATE OF {update_cols_sql} ON "{main_name}"
-        BEGIN
-            INSERT INTO "{fts_name}"("{fts_name}", rowid) VALUES ('delete', OLD.id);
-            INSERT INTO "{fts_name}"(rowid, {col_list_sql})
-            SELECT NEW.id, {val_expr}
-            WHERE (NEW.deleted = 0 AND NEW.is_frozen = 0);
-        END
-    ''')
-
-
-def _verify(con, fts_name, main_name):
-    """对比 FTS5 行数与主表活跃行数，验证触发器 + 回填正确。"""
-    fts_total = con.execute(f'SELECT COUNT(*) FROM "{fts_name}"').fetchone()[0]
-    main_active = con.execute(
-        f'SELECT COUNT(*) FROM "{main_name}" WHERE deleted = 0 AND is_frozen = 0'
-    ).fetchone()[0]
-    ok = fts_total == main_active
-    flag = '✅' if ok else '⚠️ '
-    print(f'  {flag} {fts_name}: FTS {fts_total:,} vs 主表活跃 {main_active:,}')
-    return ok
+        return
+    if done % 20000 == 0 or done == total:
+        pct = done * 100.0 / total
+        print(f'    进度 {done:,}/{total:,} ({pct:5.1f}%)')
 
 
 def main():
@@ -237,66 +74,65 @@ def main():
     db_path = os.path.abspath(db_path)
     print(f'数据库: {db_path} ({os.path.getsize(db_path) / 1024 ** 3:.2f} GB)')
 
-    # 生产环境里有 WAL 开销，脚本本身只读（回填写 FTS5 + 触发器，不碰业务表），安全但最好先提示
     if not args.yes:
         confirm = input('确认继续？(y/N): ').strip().lower()
         if confirm not in ('y', 'yes'):
             print('已取消')
             return
 
-    target = args.table
-    targets = [cfg for cfg in _TABLES
-               if target == 'all' or cfg['main'] == target]
-    if not targets:
-        print('[错误] 无匹配的表')
+    target = None if args.table == 'all' else args.table
+
+    # 先探测支持情况，给用户可读提示
+    if not fts_index.is_fts5_supported():
+        print('[错误] 当前 SQLite 不支持 FTS5/trigram，无法建立全文索引')
         sys.exit(1)
 
-    con = sqlite3.connect(db_path, timeout=600, isolation_level=None)  # 手动管理 commit
+    # ensure_fts5_indexes 不暴露 on_progress，这里直接调用底层函数以打印回填进度
+    t_total = time.time()
+    con = fts_index._connect(db_path)
     try:
-        _ensure_wal_mode(con)
-
-        t_total = time.time()
-        for cfg in targets:
-            fts, main = cfg['fts'], cfg['main']
-            cols = cfg['cols']
+        for cfg in fts_index.FTS_TABLE_CONFIGS:
+            if target is not None and cfg['main'] != target:
+                continue
+            main, fts = cfg['main'], cfg['fts']
             print(f'\n=== 处理 {main} → {fts} ===')
-
-            exists = _fts_exists(con, fts)
+            exists = fts_index._table_exists(db_path, fts)
             if exists and not args.rebuild:
                 print(f'  已存在且未指定 --rebuild，跳过（如需重建请加 --rebuild）')
-                _verify(con, fts, main)
+                ok, fts_n, main_n = fts_index._verify(con, cfg)
+                print(f'  校验: FTS {fts_n:,} vs 主表活跃 {main_n:,} 一致={ok}')
                 continue
-
             if exists:
                 print(f'  删除旧触发器与旧 FTS5 表...')
-                _drop_triggers(con, main)
+                fts_index._drop_triggers(con, main)
                 con.execute(f'DROP TABLE IF EXISTS "{fts}"')
-                con.execute(f'DROP TABLE IF EXISTS "{fts}_config"')  # trigram 附带表（如有）
+                con.execute(f'DROP TABLE IF EXISTS "{fts}_config"')
                 con.commit()
-
             print(f'  创建 FTS5 trigram 虚拟表...')
-            _create_fts_table(con, fts, cols)
+            fts_index.create_fts_table(con, cfg)
             con.commit()
-
-            _backfill(con, cfg, args.chunk)
-
+            print(f'  回填活跃行...')
+            fts_index.backfill_fts(con, cfg, chunk=args.chunk, on_progress=_print_progress)
             print(f'  创建行级触发器（INSERT / DELETE / UPDATE）...')
-            _create_triggers(con, main, fts, cols)
+            fts_index.create_fts_triggers(con, cfg)
             con.commit()
+            ok, fts_n, main_n = fts_index._verify(con, cfg)
+            print(f'  校验: FTS {fts_n:,} vs 主表活跃 {main_n:,} 一致={ok}')
+            fts_index.invalidate_ready_cache(main)
 
-            _verify(con, fts, main)
-
-        # 最终做一次 VACUUM（仅在重建场景），否则 trigram 的索引碎片没意义
-        if args.rebuild and con.execute(
-                "SELECT type FROM sqlite_master WHERE type='table' AND name LIKE '%_fts%'"
-        ).fetchall():
-            print(f'\nVACUUM 整理碎片（可能耗时较长）...')
-            con.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-            con.execute('VACUUM')
-
-        print(f'\n全部完成，耗时 {time.time() - t_total:.1f}s')
+        # 重建场景收尾做一次 VACUUM，整理 trigram 索引碎片
+        if args.rebuild:
+            any_fts = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name LIKE '%_fts%' LIMIT 1"
+            ).fetchone()
+            if any_fts:
+                print('\nVACUUM 整理碎片（可能耗时较长）...')
+                con.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+                con.execute('VACUUM')
     finally:
         con.close()
+
+    print(f'\n全部完成，耗时 {time.time() - t_total:.1f}s')
 
 
 if __name__ == '__main__':

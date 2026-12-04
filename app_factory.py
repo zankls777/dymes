@@ -413,6 +413,20 @@ def create_app():
                     import time as _t
                     _t.sleep(10)  # 仅避让启动瞬间的初始化写锁
                     from routes import warm_list_total_counts, warm_search_indexes
+                    # 启动后自动补建缺失的 FTS5 全文索引（幂等，已存在则跳过）。
+                    # 历史上因建表关键字写错导致表从未生成，搜索长期回退 LIKE 并刷告警；
+                    # 这里在后台静默补上，使新版本部署后即自动恢复毫秒级子串搜索。
+                    # 可用环境变量 BOM3_SKIP_FTS_AUTOBUILD=1 关闭（如需完全手动控制）。
+                    if not os.environ.get('BOM3_SKIP_FTS_AUTOBUILD'):
+                        try:
+                            from utils.fts_index import ensure_fts5_indexes, resolve_db_path
+                            _t.sleep(30)  # 避让启动期与首批请求的 IO/写锁
+                            _db = resolve_db_path(app.config.get('SQLALCHEMY_DATABASE_URI'))
+                            if _db and os.path.exists(_db):
+                                app.logger.info('[FTS] 启动后台补建：检查 FTS5 索引...')
+                                ensure_fts5_indexes(_db)
+                        except Exception as fts_err:
+                            app.logger.warning(f'FTS5 索引补建失败(非致命): {fts_err}')
                     while True:
                         try:
                             # 先预读搜索索引（用户最直观的「加筛选后等待」），再预热默认总数

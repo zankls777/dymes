@@ -12094,6 +12094,31 @@ def _get_count_connection():
     return con
 
 
+def _fts_db_path():
+    """解析当前 SQLite 数据库的绝对路径，供 FTS 就绪探测复用（与统计连接同口径）。"""
+    db_path = db.engine.url.database
+    if not db_path:
+        return None
+    if not os.path.isabs(db_path):
+        db_path = os.path.join(current_app.root_path, db_path)
+    return db_path
+
+
+def _fts5_ready(table_name):
+    """进程内缓存判断某主表的 FTS5 索引是否就绪；不可用时不发查询、不刷告警。
+
+    探测由 utils.fts_index 缓存 60s，补建完成后会主动失效，路由层无需重启即可切换到 FTS。
+    """
+    try:
+        from utils.fts_index import is_fts_ready
+        path = _fts_db_path()
+        if not path:
+            return False
+        return is_fts_ready(path, table_name)
+    except Exception:
+        return False
+
+
 def _run_bounded(sql, binds, budget_ms, fetch_all):
     """在独立只读连接上执行 SQL，并施加硬性时间预算；超时返回 None。
 
@@ -12194,6 +12219,10 @@ def _fts5_match_clause(table_name, field, value):
     """
     fts_tbl = _FTS5_TABLES.get(table_name)
     if not fts_tbl:
+        return None, None
+    if not _fts5_ready(table_name):
+        # FTS5 不可用或表未建：直接返回 None 让上层走 LIKE 兜底，
+        # 避免每次搜索都触发 "no such table" 的失败查询与告警洪泛
         return None, None
     term = str(value).strip().strip('%')
     if not term:
