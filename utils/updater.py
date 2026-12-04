@@ -23,7 +23,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlparse
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
@@ -46,6 +46,25 @@ GITHUB_COMMIT_API = (f'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}
                      f'/commits/{BRANCH}')
 GITEE_COMMIT_API = (f'https://gitee.com/api/v5/repos/{GITHUB_OWNER}/{GITHUB_REPO}'
                     f'/commits/{BRANCH}')
+
+# 更新平台定义。检查更新与执行更新始终使用同一平台：
+# 两个平台是互为镜像的仓库，同步存在时间差，若检查走 GitHub、更新走 Gitee，
+# 提交号永远对不上，会出现「刚更新完又提示有新版本」的死循环。
+SOURCES = {
+    'github': {
+        'label': 'GitHub',
+        'commit_api': GITHUB_COMMIT_API,
+        'git_url': GIT_URL,
+        'archives': (GITHUB_ARCHIVE_WEB, GITHUB_ARCHIVE),
+    },
+    'gitee': {
+        'label': 'Gitee',
+        'commit_api': GITEE_COMMIT_API,
+        'git_url': GITEE_GIT_URL,
+        'archives': (GITEE_ARCHIVE,),
+    },
+}
+DEFAULT_SOURCE = 'github'
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_FILE = os.path.join(APP_ROOT, 'instance', 'update_state.json')
@@ -145,17 +164,112 @@ def _read_state():
         return {}
 
 
-def _write_state(commit='', source=''):
-    """记录部署包模式的当前版本，供下次检查更新比对。"""
+def _normalize_source(value):
+    """把平台名 / 仓库 URL 统一归一化为 'github' 或 'gitee'；无法识别返回 ''。"""
+    text = str(value or '').strip().lower()
+    if not text:
+        return ''
+    if text in SOURCES:
+        return text
+    if 'gitee.com' in text:
+        return 'gitee'
+    if 'github.com' in text or 'githubusercontent.com' in text:
+        return 'github'
+    return ''
+
+
+def get_source():
+    """当前更新平台：显式配置 > 上次成功使用的平台（粘性） > 默认 GitHub。
+
+    手动指定方式：在 instance/update_config.json 写入 {"source": "gitee"}。
+    """
+    configured = _normalize_source(_read_config().get('source'))
+    if configured:
+        return configured
+    remembered = _normalize_source(_read_state().get('source'))
+    return remembered or DEFAULT_SOURCE
+
+
+def save_source(value):
+    """保存更新平台到 instance/update_config.json（空字符串表示恢复自动）。"""
+    text = str(value or '').strip()
+    source = _normalize_source(text)
+    if text and not source:
+        raise ValueError('更新平台仅支持 github 或 gitee')
+    cfg = _read_config()
+    cfg['source'] = source
+    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+    with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return source
+
+
+def _remember_source(source):
+    """记录最近成功使用的平台，让后续「检查」与「更新」都沿用同一平台。"""
+    source = _normalize_source(source)
+    if not source:
+        return
     state = _read_state()
-    state.update({'commit': commit or '', 'updated_at': _now_text(),
-                  'source': source or state.get('source', '')})
+    if _normalize_source(state.get('source')) == source:
+        return
+    state['source'] = source
     try:
         os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
         with open(STATE_FILE, 'w', encoding='utf-8') as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
+
+def _ordered_sources(primary=None):
+    """平台尝试顺序：当前平台优先，另一平台仅在前者不可用时兜底。"""
+    first = _normalize_source(primary) or get_source()
+    return [first] + [name for name in SOURCES if name != first]
+
+
+def _source_urls(source, kind):
+    """取指定平台的地址列表；GitHub 额外带加速源候选，Gitee 不套用加速源。"""
+    cfg = SOURCES[source]
+    if kind == 'api':
+        urls = [cfg['commit_api']]
+    elif kind == 'git':
+        urls = [cfg['git_url']]
+    else:
+        urls = list(cfg['archives'])
+    return _with_accelerator(urls) if source == 'github' else urls
+
+
+def _write_state(commit='', source=''):
+    """记录一次更新的版本号，**按平台分开保存**。
+
+    - commits: {'github': sha, 'gitee': sha}，检查更新只与同源记录比对；
+    - commit 取不到时清空该平台记录，而不是拿另一平台的 sha 充数，
+      避免出现「显示已最新，但文件其实是旧版」。
+    """
+    state = _read_state()
+    src = _normalize_source(source) or get_source()
+    commits = dict(state.get('commits') or {})
+    if commit:
+        commits[src] = commit
+    else:
+        commits.pop(src, None)
+    state.update({'commit': commit or '', 'commits': commits, 'source': src,
+                  'updated_at': _now_text()})
+    try:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        with open(STATE_FILE, 'w', encoding='utf-8') as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _recorded_commit(state, source):
+    """读取某平台已记录的版本号（兼容旧版只有单一 commit 字段的状态文件）。"""
+    commits = state.get('commits') or {}
+    recorded = commits.get(source) or ''
+    if not recorded and _normalize_source(state.get('source')) == source:
+        recorded = state.get('commit') or ''
+    return recorded
 
 
 def _read_config():
@@ -350,31 +464,44 @@ def _local_version(mode=None):
         if info:
             return info
     state = _read_state()
-    return {'commit': state.get('commit', ''),
+    source = get_source()
+    return {'commit': _recorded_commit(state, source),
             'commit_date': state.get('updated_at', ''),
-            'commit_message': '部署包模式（覆盖更新）',
+            'commit_message': f'部署包模式（覆盖更新，{SOURCES[source]["label"]} 源）',
             'branch': BRANCH}
 
 
-def _fetch_remote_commit():
-    """通过 API 获取远端最新提交；GitHub 不通时自动回退 Gitee。"""
+def _fetch_remote_commit(source=None, allow_fallback=True):
+    """获取远端最新提交，默认只查**当前平台**（与执行更新同一平台）。
+
+    - source 指定平台时，只查该平台（allow_fallback 自动失效）：
+      用于「下载的是哪个平台的包，就记录哪个平台的版本号」；
+    - 未指定且当前平台不可达时，才回退另一平台，并通过 _remember_source
+      记住这次切换，后续检查与更新都沿用新平台，不再来回跳。
+    """
+    if source:
+        order = [_normalize_source(source) or get_source()]
+    else:
+        order = _ordered_sources() if allow_fallback else [get_source()]
     headers = {'User-Agent': 'BOM3-Updater', 'Accept': 'application/json'}
-    for api in _with_accelerator([GITHUB_COMMIT_API]) + [GITEE_COMMIT_API]:
-        try:
-            req = Request(api, headers=headers)
-            with _urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-            sha = data.get('sha') or ''
-            commit = data.get('commit') or {}
-            message = (commit.get('message') or '').splitlines()
-            committer = commit.get('committer') or {}
-            if sha:
-                return {'commit': sha,
-                        'commit_message': message[0] if message else '',
-                        'commit_date': committer.get('date') or data.get('created_at', ''),
-                        'source': api}
-        except Exception:
-            continue
+    for name in order:
+        for api in _source_urls(name, 'api'):
+            try:
+                req = Request(api, headers=headers)
+                with _urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
+                sha = data.get('sha') or ''
+                commit = data.get('commit') or {}
+                message = (commit.get('message') or '').splitlines()
+                committer = commit.get('committer') or {}
+                if sha:
+                    _remember_source(name)
+                    return {'commit': sha,
+                            'commit_message': message[0] if message else '',
+                            'commit_date': committer.get('date') or data.get('created_at', ''),
+                            'source': api, 'platform': name}
+            except Exception:
+                continue
     return None
 
 
@@ -409,6 +536,8 @@ def get_system_info(app_config=None):
         'server_time': _now_text(),
         'proxy': get_proxy(),
         'accelerator': get_accelerator(),
+        'update_source': get_source(),
+        'update_source_label': SOURCES[get_source()]['label'],
     }
 
 
@@ -422,15 +551,21 @@ def check_update():
 
 
 def _git_fetch_any(timeout=90):
-    """依次尝试 GitHub、Gitee 拉取；返回 (实际使用的地址, FETCH_HEAD 提交号)。"""
+    """按当前平台优先的顺序拉取；返回 (实际使用的地址, FETCH_HEAD 提交号)。
+
+    Git 模式的版本判断基于提交图（rev-list HEAD..FETCH_HEAD），与平台无关，
+    这里沿用统一的平台顺序只是为了和部署包模式保持一致的来源偏好。
+    """
     errors = []
-    for url in _with_accelerator([GIT_URL]) + [GITEE_GIT_URL]:
-        try:
-            _git(['fetch', '--prune', '--quiet', url, BRANCH], timeout=timeout)
-            return url, _git(['rev-parse', 'FETCH_HEAD'])
-        except Exception as exc:
-            errors.append(f'{url} -> {exc}')
-    raise RuntimeError('GitHub 与 Gitee 均无法连接：' + '；'.join(errors))
+    for name in _ordered_sources():
+        for url in _source_urls(name, 'git'):
+            try:
+                _git(['fetch', '--prune', '--quiet', url, BRANCH], timeout=timeout)
+                _remember_source(name)
+                return url, _git(['rev-parse', 'FETCH_HEAD'])
+            except Exception as exc:
+                errors.append(f'{url} -> {exc}')
+    raise RuntimeError('GitHub 与 Gitee 均无法连接：' + '；'.join(errors[-4:]))
 
 
 def _check_git():
@@ -454,30 +589,79 @@ def _check_git():
     }
 
 
+def _parse_dt(text):
+    """解析远端提交时间 / 本地更新时间为 UTC；无法解析返回 None。"""
+    raw = str(text or '').strip()
+    if not raw:
+        return None
+    # GitHub: 2026-12-03T07:17:02Z；Gitee: 2026-12-02T19:38:49+08:00；
+    # 本地 updated_at: 2026-12-04 10:00:00（本机时区）
+    normalized = raw.replace('T', ' ').replace('Z', '+00:00')
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.astimezone(timezone.utc)
+
+
+def _remote_is_newer(remote, state):
+    """该平台暂无版本记录时的兜底判断：远端提交时间是否晚于本地上次更新时间。
+
+    用于「刚切换平台」的场景：两个镜像同步有时间差，直接比对提交号必然不等，
+    而远端提交时间早于上次更新，就说明这份代码本地已经覆盖过，不应再提示更新。
+    """
+    remote_dt = _parse_dt(remote.get('commit_date'))
+    local_dt = _parse_dt(state.get('updated_at'))
+    if not remote_dt or not local_dt:
+        return True  # 无法判断时保守提示更新
+    return remote_dt > local_dt
+
+
 def _check_archive():
+    state = _read_state()
     local = _local_version('archive')
     remote = _fetch_remote_commit()
     if not remote:
+        label = SOURCES[get_source()]['label']
         return {
             'mode': 'archive', 'mode_label': _mode_label('archive'),
             'local': local, 'remote_commit': '', 'update_available': None,
             'behind': 0, 'commits': [],
-            'message': '无法连接 GitHub/Gitee 获取版本信息，可直接点击更新尝试',
+            'platform': get_source(), 'platform_label': label,
+            'message': f'无法连接 {label} 获取版本信息，可直接点击更新尝试',
         }
-    available = (remote.get('commit') != local.get('commit')) if local.get('commit') else True
-    if not local.get('commit'):
+    platform = remote.get('platform') or get_source()
+    label = SOURCES[platform]['label']
+    remote_sha = remote.get('commit') or ''
+    recorded = _recorded_commit(state, platform)
+
+    if recorded:
+        # 同源比对：只有本平台的提交号变了才提示更新
+        available = remote_sha != recorded
+        basis = ''
+    elif state.get('updated_at'):
+        available = _remote_is_newer(remote, state)
+        basis = '（按提交时间比对）'
+    else:
+        available = True
+        basis = ''
+
+    if not recorded and not state.get('updated_at'):
         message = '本地未记录版本号（首次更新），建议执行一次更新'
     elif available:
-        message = '发现新版本'
+        message = f'发现新版本{basis}（{label} 源）'
     else:
-        message = '当前已是最新版本'
+        message = f'当前已是最新版本{basis}（{label} 源）'
     return {
         'mode': 'archive', 'mode_label': _mode_label('archive'),
-        'local': local, 'remote_commit': remote.get('commit', ''),
+        'local': local, 'remote_commit': remote_sha,
         'remote_date': remote.get('commit_date', ''),
         'remote_message': remote.get('commit_message', ''),
         'update_available': available, 'behind': 1 if available else 0,
-        'commits': [{'short': (remote.get('commit') or '')[:8],
+        'platform': platform, 'platform_label': label,
+        'commits': [{'short': remote_sha[:8],
                      'date': remote.get('commit_date', ''),
                      'message': remote.get('commit_message', '')}] if available else [],
         'message': message,
@@ -679,22 +863,29 @@ def _clone_repo(url, dest, timeout=300):
 
 
 def _update_via_clone(report, stamp):
-    """git 浅克隆后覆盖源码：绕开归档页反爬，Gitee 公开仓库可直接拉取。"""
+    """git 浅克隆后覆盖源码：当前平台优先，仅在其不可用时才切换另一平台。
+
+    返回的 commit 来自实际克隆的那个仓库，与 source 同源，
+    因此写入版本记录时不会出现「文件来自 A 平台、版本号却是 B 平台」。
+    """
     temp_dir = tempfile.mkdtemp(prefix='bom3_clone_')
     errors = []
     try:
-        for url in _with_accelerator([GIT_URL]) + [GITEE_GIT_URL]:
-            dest = os.path.join(temp_dir, 'repo')
-            shutil.rmtree(dest, ignore_errors=True)
-            try:
-                report('download', 30, f'正在从 {url} 拉取源码...')
-                commit = _clone_repo(url, dest)
-                report('apply', 70, '正在替换源码文件...')
-                stats = _overlay_source(dest, stamp, progress=report)
-                stats.update({'commit': commit, 'source': url})
-                return stats
-            except Exception as exc:
-                errors.append(f'{url} -> {exc}')
+        for name in _ordered_sources():
+            for url in _source_urls(name, 'git'):
+                dest = os.path.join(temp_dir, 'repo')
+                shutil.rmtree(dest, ignore_errors=True)
+                try:
+                    report('download', 30,
+                           f'正在从 {SOURCES[name]["label"]} 拉取源码...')
+                    commit = _clone_repo(url, dest)
+                    report('apply', 70, '正在替换源码文件...')
+                    stats = _overlay_source(dest, stamp, progress=report)
+                    stats.update({'commit': commit, 'source': url, 'platform': name})
+                    _remember_source(name)
+                    return stats
+                except Exception as exc:
+                    errors.append(f'{url} -> {exc}')
         raise RuntimeError('；'.join(errors[-2:]))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -735,18 +926,24 @@ def _archive_result(before, stats, commit, source):
     """统一整理覆盖更新的结果。"""
     if stats['failed'] and not stats['copied']:
         raise RuntimeError('更新写入失败：' + '；'.join(stats['errors'][:3]))
+    platform = _normalize_source(source)
+    label = SOURCES[platform]['label'] if platform else ''
     msg = f"更新完成：覆盖 {stats['copied']} 个文件"
+    if label:
+        msg += f'（{label} 源）'
+    if not commit:
+        msg += '；未能确认版本号，下次检查将按提交时间比对'
     if stats['failed']:
         msg += f"，{stats['failed']} 个文件写入失败（可能被占用）"
     return {'updated': True, 'from': before, 'commit': commit,
             'file_count': stats['copied'], 'failed': stats['failed'],
             'errors': stats['errors'], 'backup_dir': stats['backup_dir'],
-            'source': source, 'message': msg}
+            'source': source, 'platform': platform, 'message': msg}
 
 
 def _update_archive(progress=None):
     report = progress or (lambda *args, **kwargs: None)
-    before = _read_state().get('commit', '')
+    before = _recorded_commit(_read_state(), get_source())
     stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     failures = []
 
@@ -773,38 +970,43 @@ def _update_archive(progress=None):
     # 2) 回退 HTTP 压缩包（tar.gz / zip），并校验文件头防止保存到登录页
     temp_dir = tempfile.mkdtemp(prefix='bom3_update_')
     try:
-        for url in _with_accelerator([GITHUB_ARCHIVE_WEB, GITHUB_ARCHIVE]) + [GITEE_ARCHIVE]:
-            pkg = os.path.join(temp_dir, 'update.pkg')
-            try:
-                report('download', 10, '正在下载更新包...')
-                _download(url, pkg, progress=report, base=10, span=45)
-                kind = _detect_package(pkg)
-                report('extract', 58, '正在解压并校验更新包...')
-                if kind == 'gzip':
-                    with tarfile.open(pkg, 'r:gz') as tar:
-                        _safe_extract(tar, temp_dir)
-                else:
-                    import zipfile
-                    with zipfile.ZipFile(pkg) as zf:
-                        _safe_extract_zip(zf, temp_dir)
-                # 压缩包内通常只有一层仓库目录
-                entries = [e for e in os.listdir(temp_dir)
-                           if os.path.isdir(os.path.join(temp_dir, e))]
-                if len(entries) != 1:
-                    raise RuntimeError('更新包结构异常：未找到唯一的源码根目录')
-                src_root = os.path.join(temp_dir, entries[0])
-                report('apply', 70, '正在替换源码文件...')
-                stats = _overlay_source(src_root, stamp, progress=report)
-                remote = _fetch_remote_commit() or {}
-                commit = remote.get('commit', '')
-                _write_state(commit, url)
-                return _archive_result(before, stats, commit, url)
-            except Exception as exc:
-                failures.append(f'{url} -> {exc}')
+        for name in _ordered_sources():
+            for url in _source_urls(name, 'archive'):
+                pkg = os.path.join(temp_dir, 'update.pkg')
                 try:
-                    os.remove(pkg)
-                except OSError:
-                    pass
+                    report('download', 10,
+                           f'正在从 {SOURCES[name]["label"]} 下载更新包...')
+                    _download(url, pkg, progress=report, base=10, span=45)
+                    kind = _detect_package(pkg)
+                    report('extract', 58, '正在解压并校验更新包...')
+                    if kind == 'gzip':
+                        with tarfile.open(pkg, 'r:gz') as tar:
+                            _safe_extract(tar, temp_dir)
+                    else:
+                        import zipfile
+                        with zipfile.ZipFile(pkg) as zf:
+                            _safe_extract_zip(zf, temp_dir)
+                    # 压缩包内通常只有一层仓库目录
+                    entries = [e for e in os.listdir(temp_dir)
+                               if os.path.isdir(os.path.join(temp_dir, e))]
+                    if len(entries) != 1:
+                        raise RuntimeError('更新包结构异常：未找到唯一的源码根目录')
+                    src_root = os.path.join(temp_dir, entries[0])
+                    report('apply', 70, '正在替换源码文件...')
+                    stats = _overlay_source(src_root, stamp, progress=report)
+                    # 版本号必须取自**同一个平台**：压缩包本身不含提交号，
+                    # 若拿另一平台 API 的 sha 充数，会出现「显示已最新、文件却是旧版」
+                    remote = _fetch_remote_commit(source=name) or {}
+                    commit = remote.get('commit', '')
+                    _write_state(commit, name)
+                    _remember_source(name)
+                    return _archive_result(before, stats, commit, url)
+                except Exception as exc:
+                    failures.append(f'{url} -> {exc}')
+                    try:
+                        os.remove(pkg)
+                    except OSError:
+                        pass
         raise RuntimeError('更新包获取失败：' + '；'.join(failures[-3:]))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
