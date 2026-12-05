@@ -39,6 +39,9 @@ MODULES = [
     ('material_inbound', '资材入库', 230),
     ('inventory_stock', '在库管理', 235),
     ('inventory_stock_mobile', '出入库管理', 236),
+    ('hissmes_stock', '资材在库', 237),
+    ('hissmes_product', '完成品在库查询', 238),
+    ('hissmes_supplier', '切压投入指示', 239),
     ('inventory_login', '盘点数据登录', 240),
     ('inventory_check', '盘点实查', 250),
     ('inventory_summary', '盘点数据汇总', 260),
@@ -215,6 +218,18 @@ PERMISSION_CATALOG = [
     _p('can_inventory_stock_edit', '新增/编辑在库记录', 'inventory_stock', 'action', 20),
     _p('can_inventory_stock_delete', '删除在库记录', 'inventory_stock', 'action', 30),
     _p('can_inventory_stock_import', '导入在库数据', 'inventory_stock', 'action', 40),
+
+    # ---------- 资材在库（HISSMES 实时查询） ----------
+    _p('can_hissmes_stock', '资材在库页面访问', 'hissmes_stock', 'page', 10),
+    _p('can_hissmes_stock_export', '导出资材在库清单', 'hissmes_stock', 'action', 20),
+
+    # ---------- 完成品在库查询（HISSMES 实时查询） ----------
+    _p('can_hissmes_product', '完成品在库查询页面访问', 'hissmes_product', 'page', 10),
+    _p('can_hissmes_product_export', '导出完成品在库清单', 'hissmes_product', 'action', 20),
+
+    # ---------- 切压投入指示（HISSMES 实时查询） ----------
+    _p('can_hissmes_supplier', '切压投入指示页面访问', 'hissmes_supplier', 'page', 10),
+    _p('can_hissmes_supplier_export', '导出切压投入指示清单', 'hissmes_supplier', 'action', 20),
 
     # ---------- 出入库管理 ----------
     _p('can_inventory_stock_mobile', '出入库管理页面访问', 'inventory_stock_mobile', 'page', 10),

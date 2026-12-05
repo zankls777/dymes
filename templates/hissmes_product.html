@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
+    <title>完成品在库查询 - 大焱资料管理系统</title>
+    <link href="{{ url_for('static', filename='css/bootstrap.min.css') }}" rel="stylesheet">
+    <link href="{{ url_for('static', filename='css/font-awesome.min.css') }}" rel="stylesheet">
+    {% include '_styles.html' %}
+    <style>
+        body { background: #f5f7fb; }
+        .card { margin-bottom: 14px; border: 1px solid #e3e8ef; border-radius: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+        .page-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+        .page-head h5 { margin: 0; font-weight: 700; }
+        .filter-label { font-size: 0.78rem; color: #6c757d; margin-bottom: 3px; display: block; }
+        .form-control, .form-select { font-size: 0.88rem; }
+        .table { width: 100%; }
+        .table thead th { white-space: nowrap; background: #f1f5fb; font-size: 12px; padding: 0.35rem 0.45rem; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; }
+        .table thead th .sort-mark { color: #9aa8bb; font-size: 10px; margin-left: 4px; }
+        .table tbody td { font-size: 12px; padding: 0.3rem 0.45rem; vertical-align: middle; white-space: nowrap; }
+        .table tbody tr:nth-child(even) td { background: #fafbfe; }
+        .table tbody tr:hover td { background: #eff5ff; }
+        .num { font-family: Consolas, monospace; }
+        .pno { font-weight: 700; font-family: Consolas, monospace; }
+        .table-wrap { width: 100%; overflow: auto; max-height: calc(100vh - 380px); border: 1px solid #eef2f7; border-radius: 8px; }
+        .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+        .status-line { font-size: 0.82rem; color: #6c757d; }
+        .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #c7d2fe; border-top-color: #1d4ed8; border-radius: 50%; animation: sp .7s linear infinite; vertical-align: -2px; }
+        @keyframes sp { to { transform: rotate(360deg); } }
+        .empty { padding: 48px; text-align: center; color: #8794a6; }
+        .stat-chip { display: inline-flex; align-items: center; gap: 4px; background: #eef3ff; color: #1d4ed8; border-radius: 999px; padding: 2px 10px; font-size: 0.78rem; font-weight: 600; }
+        .chip-ok { background: #ecfdf5; color: #047857; }
+        .chip-warn { background: #fffbeb; color: #b45309; }
+        .chip-err { background: #fef2f2; color: #b91c1c; }
+        .ticket-banner { border-radius: 8px; padding: 8px 12px; font-size: 0.85rem; margin-bottom: 10px; display: none; }
+        .ticket-banner.show { display: block; }
+        .ticket-banner.warn { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
+        .ticket-banner.err { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; }
+        .err-box { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; border-radius: 8px; padding: 8px 12px; font-size: 0.85rem; margin-bottom: 10px; white-space: pre-wrap; }
+    </style>
+</head>
+<body>
+    {% include '_navbar.html' %}
+
+    <div class="container-fluid mt-4">
+        <div class="page-head">
+            <h5><i class="fa fa-cube me-2 text-primary"></i>完成品在库查询 <small class="text-muted" style="font-size:0.78rem;font-weight:400">（HISSMES HIWMS 实时查询）</small></h5>
+            <div class="d-flex gap-2">
+                {% if can_export %}
+                <button class="btn btn-success btn-sm" id="btnExport" disabled>
+                    <i class="fa fa-file-excel-o me-1"></i>导出 Excel
+                </button>
+                {% endif %}
+                {% if can_manage_token %}
+                <button class="btn btn-outline-primary btn-sm" id="btnTokenMgr" data-bs-toggle="modal" data-bs-target="#tokenModal">
+                    <i class="fa fa-key me-1"></i>票据管理
+                </button>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- 搜索筛选栏 -->
+        <div class="card">
+            <div class="card-body">
+                <div class="row g-2 align-items-end">
+                    <div class="col-6 col-md-2">
+                        <label class="filter-label">工厂</label>
+                        <select class="form-select" id="fSite"></select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="filter-label">工法</label>
+                        <input class="form-control" id="fProcessKind" placeholder="全部 / 如 HM2300">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="filter-label">仓库</label>
+                        <select class="form-select" id="fWarehouse">
+                            <option value="[ALL]">全部</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="filter-label">库位</label>
+                        <select class="form-select" id="fLocation">
+                            <option value="[ALL]">全部</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="filter-label">子品番</label>
+                        <input class="form-control" id="fSubPno" placeholder="如 91881-G6240">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="filter-label">箱条码</label>
+                        <input class="form-control" id="fBoxBarcode" placeholder="前缀模糊，如 91881">
+                    </div>
+                </div>
+                <div class="d-flex gap-2 align-items-center mt-3 flex-wrap">
+                    <button class="btn btn-primary btn-sm" id="btnQuery"><i class="fa fa-search me-1"></i>查询</button>
+                    <button class="btn btn-outline-secondary btn-sm" id="btnReset">重置</button>
+                    <span class="status-line" id="statusLine">请设置筛选条件后点击查询</span>
+                    <span class="ms-auto" id="chips"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 结果清单 -->
+        <div class="card">
+            <div class="card-body">
+                <div class="toolbar">
+                    <input class="form-control" id="rowSearch" placeholder="在结果中搜索…" style="width:240px">
+                    <select class="form-select" id="pageSize" style="width:auto">
+                        <option value="50">50 行/页</option>
+                        <option value="100" selected>100 行/页</option>
+                        <option value="500">500 行/页</option>
+                        <option value="0">全部</option>
+                    </select>
+                    <span class="ms-auto status-line" id="rowCount"></span>
+                </div>
+                <div class="ticket-banner" id="ticketBanner"></div>
+                <div class="err-box" id="errBox" style="display:none"></div>
+                <div class="table-wrap" id="tableWrap"><div class="empty">请设置筛选条件后点击查询</div></div>
+                <div class="d-flex align-items-center gap-2 mt-2 flex-wrap" id="pager"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 票据管理模态框（仅管理员可见按钮触发） -->
+    <div class="modal fade" id="tokenModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title"><i class="fa fa-key me-2 text-primary"></i>HISSMES 票据管理</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="filter-label">当前票据来源</label>
+                        <div><span id="tkSource" class="badge bg-secondary">—</span></div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="filter-label">当前票据（脱敏）</label>
+                        <div class="form-control" style="background:#f8f9fa;font-family:Consolas,monospace;word-break:break-all" id="tkPreview">—</div>
+                        <div class="status-line mt-1" id="tkUpdated"></div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="filter-label">HAR 兜底</label>
+                        <div class="status-line" id="tkHar">—</div>
+                    </div>
+                    <hr>
+                    <div class="mb-2">
+                        <label class="filter-label">更换票据（粘贴新的 FoxRest-Authenticate 值）</label>
+                        <textarea class="form-control" id="tkNewToken" rows="3" placeholder="ENCYPTED__..." style="font-family:Consolas,monospace;font-size:0.8rem"></textarea>
+                    </div>
+                    <div class="status-line" id="tkMsg" style="min-height:18px"></div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-outline-danger btn-sm" id="tkClear">清除（回退 HAR）</button>
+                    <button class="btn btn-primary btn-sm" id="tkSave">保存并生效</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+    <script>
+    (function () {
+        'use strict';
+        // 字段 → 中文表头（与后端 COLUMN_LABELS 保持一致，字段契约跨层统一）
+        var LABELS = {
+            IDX:'序号', MesSiteCode:'工厂编码', MesSiteName:'生产工厂', ProcessKindCode:'工法',
+            WarehouseCode:'仓库', LocationCode:'库位', CarMakerFactoryCode:'整车工厂编码',
+            CarName:'车型', ItemName:'品名', SubPno:'子品番', LotNo:'LOT', Qty:'数量',
+            EoKic:'EoKic', Suffix:'后缀', LotCharacteristic:'批次特性', BoxBarCode:'箱条码',
+            PalletNo:'托盘号', Worker:'作业者', IsDeleted:'已删除',
+            INSERT_DATE:'入库日期', INSERT_ID:'入库者ID', UPDATE_DATE:'更新日期', UPDATE_ID:'更新者ID',
+            DeliveryPlace:'交货地', Location:'库位全称', MesSiteNameForPrint:'打印工厂名',
+            CustomerCode:'客户编码', S:'S', SerialNo:'序列号', SerialNoOriginal:'原始序列号',
+            DeliveryFactory:'交货工厂', InspectionLevel:'检验等级'
+        };
+        var labelOf = function (f) { return LABELS[f] || f; };
+        // 隐藏管理/内部列，原始行数据保持不变，不影响排序、搜索与导出
+        var HIDDEN_COLS = {
+            IDX:true, IsDeleted:true, UPDATE_DATE:true, UPDATE_ID:true, MesSiteCode:true,
+            MesSiteNameForPrint:true, Location:true, S:true, CarMakerFactoryCode:true,
+            DeliveryPlace:true, DeliveryFactory:true, InspectionLevel:true,
+            SerialNoOriginal:true, Suffix:true, EoKic:true
+        };
+        var NUM_COLS = { Qty:true, SerialNo:true };
+
+        var state = { columns: [], rows: [], view: [], page: 1, pageSize: 100, kw: '', sortCol: -1, sortDir: 1 };
+
+        function $(id) { return document.getElementById(id); }
+        function esc(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+        function filterParams() {
+            return {
+                site: $('fSite').value,
+                process_kind: $('fProcessKind').value.trim(),
+                warehouse: $('fWarehouse').value || '[ALL]',
+                location: $('fLocation').value || '[ALL]',
+                sub_pno: $('fSubPno').value.trim(),
+                box_barcode: $('fBoxBarcode').value.trim()
+            };
+        }
+        function paramString() {
+            var p = filterParams(), parts = [];
+            for (var k in p) { if (p[k] && p[k] !== '[ALL]') parts.push(k + '=' + encodeURIComponent(p[k])); }
+            return parts.join('&');
+        }
+
+        function setStatus(html, busy) {
+            $('statusLine').innerHTML = (busy ? '<span class="spinner"></span> ' : '') + html;
+            $('btnQuery').disabled = !!busy;
+            if ($('btnExport')) $('btnExport').disabled = !!busy || !state.rows.length;
+        }
+
+        // ---- 查询 ----
+        function runQuery() {
+            setStatus('正在查询 HISSMES HIWMS…', true);
+            $('errBox').style.display = 'none';
+            var url = '/hissmes/product/data' + (paramString() ? '?' + paramString() : '');
+            fetch(url, { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (data) { renderResult(data); })
+                .catch(function (e) {
+                    $('errBox').style.display = 'block';
+                    $('errBox').textContent = '请求失败：' + e;
+                    setStatus('查询失败', false);
+                });
+        }
+
+        // 票据状态横幅：carried 隐藏；carried_anon 橙色警告；expired/missing 红色错误
+        function showTicketBanner(ts, msg) {
+            var b = $('ticketBanner');
+            b.className = 'ticket-banner';
+            if (ts === 'carried') { return; }
+            b.classList.add('show');
+            var tip = msg || '请在已登录的 HISSMES 页面重新抓包，更新 HAR 文件，或设置环境变量 HISSMES_AUTH_TOKEN。';
+            if (ts === 'carried_anon') {
+                b.classList.add('warn');
+                b.innerHTML = '<i class="fa fa-exclamation-triangle me-1"></i>票据已携带但服务端未识别操作账号（疑似过期），审计将无法追溯。' + esc(tip);
+            } else {
+                b.classList.add('err');
+                b.innerHTML = '<i class="fa fa-times-circle me-1"></i>' + (ts === 'expired' ? '票据已过期' : '未获取到票据') + '，服务端无法记录操作账号。' + esc(tip);
+            }
+        }
+
+        function renderResult(data) {
+            if (!data.ok) {
+                state.columns = []; state.rows = [];
+                $('errBox').style.display = 'block';
+                $('errBox').textContent = data.error || '查询失败';
+                $('tableWrap').innerHTML = '<div class="empty">查询失败</div>';
+                $('pager').innerHTML = ''; $('rowCount').textContent = ''; $('chips').innerHTML = '';
+                showTicketBanner(data.ticket_status, data.error);
+                setStatus('查询失败', false);
+                return;
+            }
+            state.columns = data.columns || [];
+            state.rows = data.rows || [];
+            state.page = 1; state.kw = ''; state.sortCol = -1; $('rowSearch').value = '';
+            renderTable();
+            var si = data.server_info || {};
+            var chips = [];
+            chips.push('<span class="stat-chip">返回 ' + data.row_count + ' 行</span>');
+            var ts = data.ticket_status || 'missing';
+            if (ts === 'carried') {
+                chips.push('<span class="stat-chip chip-ok"><i class="fa fa-shield"></i> 票据已携带' + (data.user_id ? '（' + esc(data.user_id) + '）' : '') + '</span>');
+            } else if (ts === 'carried_anon') {
+                chips.push('<span class="stat-chip chip-warn"><i class="fa fa-exclamation-triangle"></i> 票据未识别账号</span>');
+            } else {
+                chips.push('<span class="stat-chip chip-err"><i class="fa fa-times-circle"></i> 票据' + (ts === 'expired' ? '已过期' : '缺失') + '</span>');
+            }
+            if (data.user_id) chips.push('<span class="stat-chip">账号 ' + esc(data.user_id) + '</span>');
+            chips.push('<span class="stat-chip">服务端 ' + data.elapsed + 'ms</span>');
+            if (data.log_id) chips.push('<span class="stat-chip">logId ' + esc(data.log_id) + '</span>');
+            if (si.machineName) chips.push('<span class="stat-chip">' + esc(si.machineName) + ' / ' + esc(si.ip || '') + '</span>');
+            $('chips').innerHTML = chips.join(' ');
+            showTicketBanner(ts, data.error);
+            setStatus('查询完成', false);
+        }
+
+        // ---- 表格渲染 ----
+        function computeView() {
+            var kw = state.kw.trim().toLowerCase();
+            var idx = state.rows.map(function (_, i) { return i; });
+            if (kw) {
+                idx = idx.filter(function (i) {
+                    return state.rows[i].some(function (v) {
+                        return String(v == null ? '' : v).toLowerCase().indexOf(kw) >= 0;
+                    });
+                });
+            }
+            if (state.sortCol >= 0) {
+                var c = state.sortCol, dir = state.sortDir;
+                idx.sort(function (a, b) {
+                    var va = state.rows[a][c], vb = state.rows[b][c];
+                    if (va == null && vb == null) return 0;
+                    if (va == null) return 1;
+                    if (vb == null) return -1;
+                    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+                    return String(va).localeCompare(String(vb), 'zh-CN') * dir;
+                });
+            }
+            return idx;
+        }
+
+        function renderTable() {
+            state.view = computeView();
+            var total = state.view.length;
+            var size = state.pageSize;
+            var pages = size === 0 ? 1 : Math.max(1, Math.ceil(total / size));
+            if (state.page > pages) state.page = pages;
+            var start = size === 0 ? 0 : (state.page - 1) * size;
+            var end = size === 0 ? total : Math.min(total, start + size);
+
+            if (!state.columns.length) {
+                $('tableWrap').innerHTML = '<div class="empty">请设置筛选条件后点击查询</div>';
+                $('pager').innerHTML = ''; $('rowCount').textContent = '';
+                return;
+            }
+            var visibleCols = state.columns.map(function (col, i) {
+                return { name: col, index: i };
+            }).filter(function (item) {
+                return !HIDDEN_COLS[item.name] && !HIDDEN_COLS[labelOf(item.name)];
+            });
+            var head = visibleCols.map(function (item) {
+                var i = item.index;
+                var mark = state.sortCol === i ? (state.sortDir > 0 ? '▲' : '▼') : '↕';
+                return '<th data-col="' + i + '">' + esc(labelOf(item.name)) + '<span class="sort-mark">' + mark + '</span></th>';
+            }).join('');
+            var body = state.view.slice(start, end).map(function (ri) {
+                var cells = visibleCols.map(function (item) {
+                    var ci = item.index, v = state.rows[ri][ci];
+                    var s = v == null ? '' : String(v);
+                    var cls = NUM_COLS[item.name] ? 'num text-end' : (item.name === 'SubPno' ? 'pno' : '');
+                    return '<td class="' + cls + '" title="' + esc(s) + '">' + esc(s) + '</td>';
+                }).join('');
+                return '<tr>' + cells + '</tr>';
+            }).join('');
+            $('tableWrap').innerHTML = '<table class="table table-hover table-sm mb-0"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>';
+            $('rowCount').textContent = '共 ' + state.rows.length + ' 行，筛选后 ' + total + ' 行';
+
+            if (size === 0) { $('pager').innerHTML = ''; return; }
+            $('pager').innerHTML =
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="first" ' + (state.page === 1 ? 'disabled' : '') + '>« 首页</button>' +
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="prev" ' + (state.page === 1 ? 'disabled' : '') + '>‹ 上一页</button>' +
+                '<span class="status-line">第 <b>' + state.page + '</b> / ' + pages + ' 页</span>' +
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="next" ' + (state.page === pages ? 'disabled' : '') + '>下一页 ›</button>' +
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="last" ' + (state.page === pages ? 'disabled' : '') + '>末页 »</button>';
+        }
+
+        // ---- 事件 ----
+        $('tableWrap').addEventListener('click', function (e) {
+            var th = e.target.closest('th');
+            if (!th || !th.dataset.col) return;
+            var c = Number(th.dataset.col);
+            if (state.sortCol === c) state.sortDir = -state.sortDir;
+            else { state.sortCol = c; state.sortDir = 1; }
+            state.page = 1; renderTable();
+        });
+        $('pager').addEventListener('click', function (e) {
+            var btn = e.target.closest('button'); if (!btn) return;
+            var size = state.pageSize;
+            var pages = size === 0 ? 1 : Math.max(1, Math.ceil(state.view.length / size));
+            var act = btn.dataset.pg;
+            if (act === 'first') state.page = 1;
+            if (act === 'prev') state.page = Math.max(1, state.page - 1);
+            if (act === 'next') state.page = Math.min(pages, state.page + 1);
+            if (act === 'last') state.page = pages;
+            renderTable();
+        });
+        $('rowSearch').addEventListener('input', function (e) { state.kw = e.target.value; state.page = 1; renderTable(); });
+        $('pageSize').addEventListener('change', function (e) { state.pageSize = Number(e.target.value); state.page = 1; renderTable(); });
+
+        // 切换工厂时重新加载该工厂的仓库/库位下拉
+        function loadFilters(site) {
+            if (!site) return;
+            fetch('/hissmes/product/filters?site=' + encodeURIComponent(site), { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d || !d.ok) return;
+                    var wh = '<option value="[ALL]">全部</option>';
+                    (d.warehouses || []).forEach(function (w) {
+                        wh += '<option value="' + esc(w.code) + '">' + esc(w.name) + '</option>';
+                    });
+                    $('fWarehouse').innerHTML = wh;
+                    var lc = '<option value="[ALL]">全部</option>';
+                    (d.locations || []).forEach(function (l) {
+                        lc += '<option value="' + esc(l.code) + '">' + esc(l.name) + '</option>';
+                    });
+                    $('fLocation').innerHTML = lc;
+                })
+                .catch(function () {});
+        }
+        $('fSite').addEventListener('change', function (e) { loadFilters(e.target.value); });
+
+        $('btnQuery').addEventListener('click', runQuery);
+        ['fProcessKind','fSubPno','fBoxBarcode'].forEach(function (id) {
+            $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') runQuery(); });
+        });
+        $('btnReset').addEventListener('click', function () {
+            $('fProcessKind').value = ''; $('fSubPno').value = ''; $('fBoxBarcode').value = '';
+            $('fWarehouse').value = '[ALL]'; $('fLocation').value = '[ALL]';
+            if ($('fSite').options.length) $('fSite').value = '4';  // 重置回青岛工厂
+            loadFilters($('fSite').value);
+            state.columns = []; state.rows = []; state.view = [];
+            state.page = 1; state.kw = ''; $('rowSearch').value = '';
+            $('chips').innerHTML = ''; $('errBox').style.display = 'none'; $('ticketBanner').className = 'ticket-banner';
+            renderTable();
+            setStatus('已重置，请点击查询', false);
+        });
+
+        $('btnExport').addEventListener('click', function () {
+            if (!state.rows.length) return;
+            var url = '/hissmes/product/export' + (paramString() ? '?' + paramString() : '');
+            window.location.href = url;
+        });
+
+        // ---- 票据管理（复用资材在库的共享接口，仅管理员页面渲染此按钮/模态框）----
+        var _tokenModalEl = document.getElementById('tokenModal');
+        if (_tokenModalEl && window.bootstrap) {
+            var SRC_LABEL = { env: '环境变量 HISSMES_AUTH_TOKEN', db: '数据库配置', har: 'HAR 抓包兜底' };
+            var SRC_COLOR = { env: 'bg-info', db: 'bg-primary', har: 'bg-secondary' };
+
+            function renderTokenConfig(cfg) {
+                var src = cfg.source || 'har';
+                var s = $('tkSource'); s.textContent = SRC_LABEL[src] || src;
+                s.className = 'badge ' + (SRC_COLOR[src] || 'bg-secondary');
+                $('tkPreview').textContent = cfg.preview || '（无）';
+                $('tkUpdated').textContent = cfg.updated_at ? ('更新时间：' + cfg.updated_at) : '';
+                $('tkHar').textContent = cfg.har_exists
+                    ? ('已存在：' + cfg.har_path)
+                    : ('缺失：' + (cfg.har_path || '—') + '（无兜底）');
+                var locked = (src === 'env');
+                $('tkNewToken').disabled = locked;
+                $('tkSave').disabled = locked;
+                $('tkClear').disabled = locked;
+                $('tkMsg').innerHTML = locked
+                    ? '<span class="text-warning">当前票据来自环境变量，如需更换请修改部署环境的 HISSMES_AUTH_TOKEN。</span>'
+                    : '';
+            }
+            function loadTokenConfig() {
+                $('tkMsg').innerHTML = '<span class="spinner"></span> 加载中…';
+                fetch('/hissmes/stock/token', { credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (d && d.ok) { renderTokenConfig(d); }
+                        else { $('tkMsg').innerHTML = '<span class="text-danger">' + esc((d && d.error) || '加载失败') + '</span>'; }
+                    })
+                    .catch(function (e) { $('tkMsg').innerHTML = '<span class="text-danger">加载失败：' + esc(e) + '</span>'; });
+            }
+            _tokenModalEl.addEventListener('shown.bs.modal', loadTokenConfig);
+
+            $('tkSave').addEventListener('click', function () {
+                var tok = $('tkNewToken').value.trim();
+                if (!tok) { $('tkMsg').innerHTML = '<span class="text-danger">请粘贴票据内容</span>'; return; }
+                $('tkMsg').innerHTML = '<span class="spinner"></span> 保存中…';
+                $('tkSave').disabled = true;
+                fetch('/hissmes/stock/token', {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token: tok })
+                }).then(function (r) { return r.json(); })
+                  .then(function (d) {
+                      $('tkSave').disabled = false;
+                      if (d && d.ok) {
+                          renderTokenConfig(d.config);
+                          $('tkNewToken').value = '';
+                          $('tkMsg').innerHTML = '<span class="text-success">' + esc(d.message) + '</span>';
+                      } else {
+                          $('tkMsg').innerHTML = '<span class="text-danger">' + esc((d && d.error) || '保存失败') + '</span>';
+                      }
+                  }).catch(function (e) {
+                      $('tkSave').disabled = false;
+                      $('tkMsg').innerHTML = '<span class="text-danger">保存失败：' + esc(e) + '</span>';
+                  });
+            });
+
+            $('tkClear').addEventListener('click', function () {
+                if (!window.confirm('确定清除数据库票据配置？清除后将回退到 HAR 抓包兜底。')) return;
+                $('tkMsg').innerHTML = '<span class="spinner"></span> 清除中…';
+                fetch('/hissmes/stock/token', {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ clear: true })
+                }).then(function (r) { return r.json(); })
+                  .then(function (d) {
+                      if (d && d.ok) {
+                          renderTokenConfig(d.config);
+                          $('tkMsg').innerHTML = '<span class="text-success">' + esc(d.message) + '</span>';
+                      } else {
+                          $('tkMsg').innerHTML = '<span class="text-danger">' + esc((d && d.error) || '清除失败') + '</span>';
+                      }
+                  }).catch(function (e) {
+                      $('tkMsg').innerHTML = '<span class="text-danger">清除失败：' + esc(e) + '</span>';
+                  });
+            });
+        }
+
+        // ---- 初始化：仅加载工厂与筛选下拉，查询由用户主动触发 ----
+        function init() {
+            fetch('/hissmes/stock/ticket-status', { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (ts) {
+                    if (ts && ts.ok && !ts.present) { showTicketBanner('missing'); }
+                })
+                .catch(function () {});
+            setStatus('加载工厂清单…', true);
+            fetch('/hissmes/product/factories', { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    var sel = $('fSite');
+                    var opts = '<option value="">全部工厂</option>';
+                    var hasQingdao = false;
+                    (data.factories || []).forEach(function (f) {
+                        if (String(f.code) === '4') hasQingdao = true;
+                        opts += '<option value="' + esc(f.code) + '">' + esc(f.name) + '</option>';
+                    });
+                    sel.innerHTML = opts;
+                    // 默认选中青岛工厂（代码 4），缺失时回退第一个
+                    sel.value = hasQingdao ? '4' : (data.factories && data.factories[0] ? data.factories[0].code : '');
+                    loadFilters(sel.value);
+                    // 库存数据由用户点击查询后获取，避免进入页面即发起请求
+                    setStatus('准备就绪，请点击查询', false);
+                })
+                .catch(function (e) {
+                    $('errBox').style.display = 'block';
+                    $('errBox').textContent = '初始化失败：' + e;
+                    setStatus('初始化失败', false);
+                });
+        }
+        init();
+    })();
+    </script>
+</body>
+</html>

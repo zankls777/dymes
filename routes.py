@@ -19932,6 +19932,358 @@ def _stock_comp_kind(pno):
         return (usage_row.Comp_Kind or '') if usage_row else ''
 
 
+# ============================================================
+# 资材在库（HISSMES 实时查询）
+# ============================================================
+def _hissmes_api():
+    """惰性导入 utils.hissmes_api，避免与 routes 顶层产生循环依赖。"""
+    from utils import hissmes_api
+    return hissmes_api
+
+
+def _hissmes_perm(code):
+    uid = session.get('user_id')
+    return bool(session.get('is_admin')) or check_permission(uid, code)
+
+
+@main_bp.route('/hissmes/stock')
+@login_required
+def hissmes_stock():
+    """资材在库页面：搜索筛选 + 实时清单 + Excel 导出"""
+    if 'user_id' not in session:
+        return redirect(url_for('main.login', next=request.url))
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_stock'):
+        return forbidden_page('您没有资材在库页面的访问权限')
+    return render_template(
+        'hissmes_stock.html',
+        can_export=_hissmes_perm('can_hissmes_stock_export'),
+        can_manage_token=bool(session.get('is_admin')),
+    )
+
+
+@main_bp.route('/hissmes/stock/factories')
+@login_required
+def hissmes_stock_factories():
+    """工厂清单（GetMesSiteAll），供页面工厂下拉。"""
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_stock'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    try:
+        factories, _ = _hissmes_api().get_factories()
+        return jsonify({'ok': True, 'factories': factories})
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+@main_bp.route('/hissmes/stock/suggestions')
+@login_required
+def hissmes_stock_suggestions():
+    """离线联想词（品目种类 / 仓库），从 HAR 解析，不发起网络请求。"""
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_stock'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify({'ok': True, **_hissmes_api().get_search_suggestions()})
+
+
+@main_bp.route('/hissmes/stock/ticket-status')
+@login_required
+def hissmes_stock_ticket_status():
+    """票据健康检查（本地，不发起网络请求），供页面加载时提示票据是否可用。"""
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_stock'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify({'ok': True, **_hissmes_api().get_ticket_status()})
+
+
+def _hissmes_require_admin():
+    """票据管理仅管理员可操作，返回 (是否通过, 错误响应)。"""
+    if 'user_id' not in session:
+        return False, (jsonify({'ok': False, 'error': '未登录'}), 401)
+    if not session.get('is_admin'):
+        return False, (jsonify({'ok': False, 'error': '仅管理员可管理票据'}), 403)
+    return True, None
+
+
+@main_bp.route('/hissmes/stock/token', methods=['GET'])
+@login_required
+def hissmes_stock_token_get():
+    """查看当前票据配置（来源 / 脱敏预览 / 更新时间 / HAR 兜底状态），仅管理员。"""
+    ok, err = _hissmes_require_admin()
+    if not ok:
+        return err
+    return jsonify({'ok': True, **_hissmes_api().get_token_config()})
+
+
+@main_bp.route('/hissmes/stock/token', methods=['POST'])
+@csrf_exempt_route
+@login_required
+def hissmes_stock_token_post():
+    """保存或清除票据（持久化到数据库，立即生效），仅管理员。
+
+    请求体（JSON）：
+        {"token": "ENCYPTED__..."}   保存/更换票据
+        {"clear": true}              清除数据库票据，回退 HAR 兜底
+    后期可脚本化调用：带登录 Cookie POST 即可自动更换票据。
+    """
+    ok, err = _hissmes_require_admin()
+    if not ok:
+        return err
+    api = _hissmes_api()
+    payload = request.get_json(silent=True) or {}
+    try:
+        if payload.get('clear'):
+            api.clear_token()
+            current_app.logger.info(
+                "HISSMES 票据已清除（回退 HAR），操作人: %s", session.get('username'))
+            return jsonify({'ok': True, 'message': '已清除票据配置，回退到 HAR 抓包',
+                            'config': api.get_token_config()})
+        token = (payload.get('token') or '').strip()
+        if not token:
+            return jsonify({'ok': False, 'error': '票据不能为空（如需清除请传 clear:true）'}), 400
+        api.save_token(token)
+        current_app.logger.info(
+            "HISSMES 票据已更新，操作人: %s", session.get('username'))
+        return jsonify({'ok': True, 'message': '票据已保存并立即生效',
+                        'config': api.get_token_config()})
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.error("保存 HISSMES 票据失败: %s", e, exc_info=True)
+        return jsonify({'ok': False, 'error': '保存失败：{}'.format(e)}), 500
+
+
+def _hissmes_query_from_args():
+    """从查询串读取筛选条件。"""
+    g = lambda k: (request.args.get(k) or '').strip()
+    return {
+        'site': g('site'),
+        'compkind': g('compkind'),
+        'pno': g('pno'),
+        'lot': g('lot'),
+        'warehouse': g('warehouse'),
+        'location': g('location'),
+    }
+
+
+@main_bp.route('/hissmes/stock/data')
+@login_required
+def hissmes_stock_data():
+    """资材在库查询，返回 JSON 表格数据。"""
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_stock'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    try:
+        result = _hissmes_api().query_inventory(**_hissmes_query_from_args())
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e), 'columns': [], 'rows': [],
+                        'row_count': 0}), 500
+
+
+@main_bp.route('/hissmes/stock/export')
+@login_required
+def hissmes_stock_export():
+    """按当前筛选条件导出 Excel。"""
+    if 'user_id' not in session:
+        return forbidden_page('未登录')
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_stock'):
+        return forbidden_page('您没有资材在库页面的访问权限')
+    try:
+        api = _hissmes_api()
+        result = api.query_inventory(**_hissmes_query_from_args())
+        if not result['ok']:
+            return forbidden_page('导出失败：{}'.format(result.get('error') or '查询失败'))
+        buf = api.build_inventory_excel(result['columns'], result['rows'])
+        filename = '资材在库_{}.xlsx'.format(_dt.now().strftime('%Y%m%d_%H%M%S'))
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=filename,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+    except Exception as e:
+        return forbidden_page('导出失败：{}'.format(e))
+
+
+# ===== 完成品在库查询（HIWMS / BizWms.SelectProductInventory）=====
+def _hissmes_product_query_from_args():
+    return {
+        'site': request.args.get('site', ''),
+        'process_kind': request.args.get('process_kind', ''),
+        'warehouse': request.args.get('warehouse', '[ALL]'),
+        'location': request.args.get('location', '[ALL]'),
+        'sub_pno': request.args.get('sub_pno', ''),
+        'box_barcode': request.args.get('box_barcode', ''),
+    }
+
+
+@main_bp.route('/hissmes/product')
+@login_required
+def hissmes_product():
+    """完成品在库查询页面：搜索筛选 + 实时清单 + Excel 导出"""
+    if 'user_id' not in session:
+        return redirect(url_for('main.login', next=request.url))
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_product'):
+        return forbidden_page('您没有完成品在库查询的访问权限')
+    return render_template(
+        'hissmes_product.html',
+        can_export=_hissmes_perm('can_hissmes_product_export'),
+        can_manage_token=bool(session.get('is_admin')),
+    )
+
+
+@main_bp.route('/hissmes/product/factories')
+@login_required
+def hissmes_product_factories():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_product'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    factories, _ = _hissmes_api().get_factories()
+    return jsonify({'ok': True, 'factories': factories})
+
+
+@main_bp.route('/hissmes/product/filters')
+@login_required
+def hissmes_product_filters():
+    """筛选下拉候选（仓库/库位/车型/批次特性），随工厂变化。"""
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_product'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    site = request.args.get('site', '82')
+    return jsonify({'ok': True, **_hissmes_api().get_product_filter_options(site)})
+
+
+@main_bp.route('/hissmes/product/data')
+@login_required
+def hissmes_product_data():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_product'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify(_hissmes_api().query_product_inventory(**_hissmes_product_query_from_args()))
+
+
+@main_bp.route('/hissmes/product/export')
+@login_required
+def hissmes_product_export():
+    """按当前筛选条件导出完成品在库 Excel。"""
+    if 'user_id' not in session:
+        return forbidden_page('未登录')
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_product'):
+        return forbidden_page('您没有完成品在库查询的访问权限')
+    try:
+        api = _hissmes_api()
+        result = api.query_product_inventory(**_hissmes_product_query_from_args())
+        if not result['ok']:
+            return forbidden_page('导出失败：{}'.format(result.get('error') or '查询失败'))
+        buf = api.build_inventory_excel(result['columns'], result['rows'], sheet_name='完成品在库')
+        filename = '完成品在库_{}.xlsx'.format(_dt.now().strftime('%Y%m%d_%H%M%S'))
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=filename,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+    except Exception as e:
+        return forbidden_page('导出失败：{}'.format(e))
+
+
+# ===== 切压投入指示（HIWMS / BizWms.SelectSupplierProcessManagement）=====
+def _hissmes_supplier_query_from_args():
+    return {
+        'site': request.args.get('site', ''),
+        'date_from': request.args.get('date_from', ''),
+        'date_to': request.args.get('date_to', ''),
+        'process_kind': request.args.get('process_kind', ''),
+        'sub_pno': request.args.get('sub_pno', ''),
+    }
+
+
+@main_bp.route('/hissmes/supplier')
+@login_required
+def hissmes_supplier():
+    """切压投入指示页面：搜索筛选 + 实时清单 + Excel 导出"""
+    if 'user_id' not in session:
+        return redirect(url_for('main.login', next=request.url))
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_supplier'):
+        return forbidden_page('您没有切压投入指示的访问权限')
+    return render_template(
+        'hissmes_supplier.html',
+        can_export=_hissmes_perm('can_hissmes_supplier_export'),
+        can_manage_token=bool(session.get('is_admin')),
+    )
+
+
+@main_bp.route('/hissmes/supplier/factories')
+@login_required
+def hissmes_supplier_factories():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_supplier'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    factories, _ = _hissmes_api().get_factories()
+    return jsonify({'ok': True, 'factories': factories})
+
+
+@main_bp.route('/hissmes/supplier/filters')
+@login_required
+def hissmes_supplier_filters():
+    """筛选下拉候选（工法）。"""
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_supplier'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify({'ok': True, **_hissmes_api().get_supplier_process_options()})
+
+
+@main_bp.route('/hissmes/supplier/data')
+@login_required
+def hissmes_supplier_data():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_supplier'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify(_hissmes_api().query_supplier_process(**_hissmes_supplier_query_from_args()))
+
+
+@main_bp.route('/hissmes/supplier/export')
+@login_required
+def hissmes_supplier_export():
+    """按当前筛选条件导出切压投入指示 Excel。"""
+    if 'user_id' not in session:
+        return forbidden_page('未登录')
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_supplier'):
+        return forbidden_page('您没有切压投入指示的访问权限')
+    try:
+        api = _hissmes_api()
+        result = api.query_supplier_process(**_hissmes_supplier_query_from_args())
+        if not result['ok']:
+            return forbidden_page('导出失败：{}'.format(result.get('error') or '查询失败'))
+        buf = api.build_inventory_excel(
+            result['columns'], result['rows'],
+            sheet_name='切压投入指示', labels=api.SUPPLIER_PROCESS_LABELS)
+        filename = '切压投入指示_{}.xlsx'.format(_dt.now().strftime('%Y%m%d_%H%M%S'))
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=filename,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+    except Exception as e:
+        return forbidden_page('导出失败：{}'.format(e))
+
+
 @main_bp.route('/inventory/stock')
 @login_required
 def inventory_stock():

@@ -62,3 +62,10 @@ _tmp_*
 *.tsbuildinfo
 
 .secret_key
+
+# ---------- HISSMES 调试（本地工具与抓包，不入库/不推送）----------
+# 抓包文件含 FoxRest-Authenticate 认证票据，敏感且体积大，禁止推送
+*.har
+# 接口调试台（仅本地调试用，不推送）
+scripts/hissmes_debug/
+
