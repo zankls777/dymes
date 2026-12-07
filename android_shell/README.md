@@ -258,12 +258,15 @@ http 内网不属于浏览器安全上下文，WebView 不给摄像头权限，�
 
 ### 13.1 服务端：更新包目录与接口
 
-服务端新增两个接口（`routes_app_update.py`，已注册到 `app_factory.py`），不需要登录：
+服务端接口（`routes_app_update.py`，已注册到 `app_factory.py`）。版本与下载接口不需要登录，管理接口仅管理员或拥有 `can_system_management` 权限的用户可用：
 
 | 接口 | 说明 |
 |---|---|
 | `GET /api/app/version` | 返回 `updates/` 中 versionCode 最大的 APK 的版本信息；目录为空时返回 200 + `success=false` |
 | `GET /api/app/download/<文件名>` | 下载 APK，支持 Range 断点续传，仅允许下载 `.apk` 且做了路径穿越校验 |
+| `POST /api/app/upload` | 上传编译好的 APK（表单字段 `file`、`notes`、`force`、`minVersionCode`），自动解析版本号并按 `BOM3-PDA-<版本>.apk` 落盘 |
+| `GET /api/app/packages` | 返回当前发布版本与目录内全部 APK，供管理页刷新列表 |
+| `GET /app/update_manage` | App 更新管理页（上传入口，仅管理员可见） |
 
 更新包目录默认是项目根 `updates/`，可用环境变量 `APP_UPDATE_DIR` 或 `Config.APP_UPDATE_DIR` 改路径。把 APK 丢进该目录即可被识别，**版本号直接读 APK 二进制清单**，无需手工登记。
 
@@ -289,10 +292,20 @@ http 内网不属于浏览器安全上下文，WebView 不给摄像头权限，�
 
 ### 13.3 发布新版本的完整流程
 
+方式 A：开发机直接发布（构建脚本）
+
 1. 改 `AndroidManifest.xml` 与 `build.ps1` 顶部的 `versionCode` / `versionName`（两处必须一致，versionCode 递增）。
 2. 按需修改 `build.ps1` 的 `$updateNotes`（更新说明）。
 3. 执行 `build.ps1`，APK 与 `version.json` 自动写入 `updates/`。
 4. 客户端在下次检测周期内收到提示，用户点「立即更新」即可覆盖安装。
+
+方式 B：Web 管理页上传（App 无法在线编译，适合把开发机产物传到服务器）
+
+1. 在开发机执行 `build.ps1 -NoPublish`，只出包不发布，产物在 `android_shell/dist/`。
+2. 管理员登录系统，进入「系统管理 → App更新管理」（`/app/update_manage`）。
+3. 选择 APK、填写更新说明，按需勾选强制更新与最低版本号，点上传。
+4. 服务端自动解析 APK 内的版本号，规范命名为 `BOM3-PDA-<版本>.apk` 落盘；版本号不低于当前最新包时自动写入 `version.json`，旧版本包只归档不顶替发布版本。
+5. 客户端在下次检测周期内收到提示，用户点「立即更新」即可覆盖安装。
 
 ## 14. 安全说明
 

@@ -1,19 +1,28 @@
 """PDA 客户端（APK）在线更新接口。
 
-使用方式：把编译好的 APK 丢进 `updates/` 目录（可用环境变量 APP_UPDATE_DIR 改路径），
+发布方式：
+1. 管理页「App 更新管理」在浏览器上传编译好的 APK（推荐，自动解析版本号并写 version.json）；
+2. 或直接把 APK 丢进 `updates/` 目录（可用环境变量 APP_UPDATE_DIR 改路径）。
+
 客户端启动或周期性访问 `GET /api/app/version` 获取最新版本，发现更高 versionCode
 时提示用户下载安装。
 
-接口不要求登录：只暴露版本号与安装包本身，不含业务数据；App 首次启动时也尚未登录。
+版本/下载接口不要求登录：只暴露版本号与安装包本身，不含业务数据；App 首次启动时也尚未登录。
+上传与管理接口仅限管理员或拥有系统管理权限的用户。
 """
 
 import hashlib
 import json
 import os
+import re
+import tempfile
 import time
 from urllib.parse import quote
 
-from flask import Blueprint, current_app, jsonify, send_from_directory
+from flask import (
+    Blueprint, current_app, jsonify, redirect, render_template, request,
+    send_from_directory, session, url_for,
+)
 
 app_update_bp = Blueprint('app_update', __name__)
 
@@ -26,7 +35,8 @@ def _update_dir():
     configured = current_app.config.get('APP_UPDATE_DIR')
     if configured:
         return configured
-    root = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
+    # 兜底：本文件位于项目根目录，updates/ 与它同级
+    root = os.path.abspath(os.path.dirname(__file__))
     return os.path.join(root, 'updates')
 
 
@@ -109,6 +119,123 @@ def _pick(directory, meta):
     return best
 
 
+# ---------------------------------------------------------------------------
+# 上传管理：鉴权、大小限制与落盘辅助
+# ---------------------------------------------------------------------------
+
+def _is_system_manager():
+    """当前登录用户是否可管理 App 更新：管理员直接放行，其余按系统管理权限判断。"""
+    if session.get('is_admin'):
+        return True
+    user_id = session.get('user_id')
+    if not user_id:
+        return False
+    try:
+        from utils.permission_utils import check_permission
+        return bool(check_permission(user_id, 'can_system_management'))
+    except Exception as exc:
+        # 数据库/权限模块异常时按无权限处理，避免越权
+        current_app.logger.warning('检查系统管理权限失败: %s', exc)
+        return False
+
+
+def _api_guard():
+    """管理接口鉴权，返回错误响应元组；有权限时返回 None。"""
+    if not session.get('user_id'):
+        return jsonify({'success': False, 'error': '未登录'}), 401
+    if not _is_system_manager():
+        return jsonify({'success': False, 'error': '无权限，仅管理员可操作'}), 403
+    return None
+
+
+def _max_upload_bytes():
+    """上传大小上限，默认 200MB，可用 APP_UPDATE_MAX_MB 配置覆盖。"""
+    try:
+        mb = int(current_app.config.get('APP_UPDATE_MAX_MB') or 200)
+    except (TypeError, ValueError):
+        mb = 200
+    return max(1, mb) * 1024 * 1024
+
+
+def _safe_apk_name(version_name, original_name):
+    """生成落盘文件名：优先按版本号规范命名，解析不到时回退清洗后的原文件名。"""
+    def clean(text):
+        # 只保留字母数字与 . _ -，同时去掉首尾分隔符，防止路径穿越
+        return re.sub(r'[^0-9A-Za-z._-]', '_', str(text or '')).strip('._')
+
+    version = clean(version_name)
+    if version:
+        return 'BOM3-PDA-%s.apk' % version
+
+    original = clean(os.path.basename(original_name or ''))
+    if not original.lower().endswith('.apk'):
+        original = (original or 'app') + '.apk'
+    return original
+
+
+def _save_upload(stream, target, limit):
+    """分块写入上传流，边写边计数，超过上限抛 ValueError。"""
+    written = 0
+    with open(target, 'wb') as fh:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > limit:
+                raise ValueError('文件超过 %d MB 上限' % (limit // (1024 * 1024)))
+            fh.write(chunk)
+    return written
+
+
+def _to_int(value, default=0):
+    """表单值转整数，非法值回落默认值。"""
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _write_meta(directory, filename, form):
+    """写 version.json：记录发布包、更新说明与强制更新策略，UTF-8 无 BOM。"""
+    meta = {
+        'file': filename,
+        'notes': (form.get('notes') or '').strip(),
+        'force': str(form.get('force') or '').lower() in ('1', 'true', 'on', 'yes'),
+        'minVersionCode': _to_int(form.get('minVersionCode'), 0),
+        'publishedAt': time.strftime('%Y-%m-%d %H:%M'),
+    }
+    with open(os.path.join(directory, 'version.json'), 'w', encoding='utf-8') as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
+    return meta
+
+
+def _with_time(info):
+    """给版本信息补充可读时间字段，供模板直接展示。"""
+    if not info:
+        return None
+    item = dict(info)
+    item['mtime_text'] = time.strftime('%Y-%m-%d %H:%M', time.localtime(info['mtime']))
+    return item
+
+
+def _list_packages(directory):
+    """列出目录内全部 APK，按 versionCode 倒序；损坏包跳过。"""
+    items = []
+    if not os.path.isdir(directory):
+        return items
+    for name in os.listdir(directory):
+        if not name.lower().endswith('.apk'):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            items.append(_inspect_apk(path, name, os.stat(path)))
+        except Exception as exc:
+            current_app.logger.warning('解析 APK 版本失败 %s: %s', name, exc)
+    items.sort(key=lambda item: item['version_code'], reverse=True)
+    return items
+
+
 @app_update_bp.route('/api/app/version')
 def app_version():
     """返回最新 APK 版本信息，供客户端比对 versionCode。"""
@@ -152,3 +279,106 @@ def app_download(filename):
         as_attachment=True, download_name=safe, conditional=True)
     resp.headers['Cache-Control'] = 'no-cache'
     return resp
+
+
+@app_update_bp.route('/api/app/upload', methods=['POST'])
+def app_upload():
+    """管理员上传开发机编译好的 APK：解析版本、落盘并刷新发布信息。"""
+    denied = _api_guard()
+    if denied:
+        return denied
+
+    upload = request.files.get('file')
+    if not upload or not upload.filename:
+        return jsonify({'success': False, 'error': '未选择文件'}), 400
+    if not upload.filename.lower().endswith('.apk'):
+        return jsonify({'success': False, 'error': '仅支持 .apk 文件'}), 400
+
+    limit = _max_upload_bytes()
+    # 先按 Content-Length 预检，避免把超大文件整体写盘；预留 1MB 给表单其它字段
+    if request.content_length and request.content_length > limit + 1024 * 1024:
+        return jsonify({'success': False,
+                        'error': '文件超过 %d MB 上限' % (limit // (1024 * 1024))}), 413
+
+    directory = _update_dir()
+    os.makedirs(directory, exist_ok=True)
+    # 先写同目录临时文件，解析成功后再原子替换，避免半成品被客户端扫到
+    fd, tmp_path = tempfile.mkstemp(prefix='.upload_', suffix='.tmp', dir=directory)
+    os.close(fd)
+    try:
+        _save_upload(upload.stream, tmp_path, limit)
+        from utils.apk_version import read_apk_version
+        try:
+            ver = read_apk_version(tmp_path)
+        except Exception as exc:
+            current_app.logger.warning('上传包解析失败: %s', exc)
+            return jsonify({'success': False,
+                            'error': '无法解析 APK 版本信息，请确认是有效的安装包'}), 400
+        filename = _safe_apk_name(ver.get('version_name'), upload.filename)
+        target = os.path.join(directory, filename)
+        os.replace(tmp_path, target)
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 413
+    finally:
+        # 成功时已被 os.replace 移走，失败时清理残留临时文件
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+    _CACHE.clear()
+    info = _inspect_apk(target, filename, os.stat(target))
+    best = _scan(directory)
+    is_latest = best is not None and best['file'] == filename
+    if is_latest:
+        # 只有成为当前最新版本时才更新发布说明，旧包上传不会顶掉新版说明
+        _write_meta(directory, filename, request.form)
+    return jsonify({
+        'success': True,
+        'active': is_latest,
+        'message': ('上传成功，已作为当前版本发布' if is_latest
+                    else '上传成功，但版本号低于当前最新包，未作为发布版本'),
+        'version': _with_time(info),
+    })
+
+
+@app_update_bp.route('/api/app/packages')
+def app_packages():
+    """返回当前发布版本与目录内全部 APK，供管理页刷新列表。"""
+    denied = _api_guard()
+    if denied:
+        return denied
+
+    directory = _update_dir()
+    current = _pick(directory, _load_meta(directory))
+    return jsonify({
+        'success': True,
+        'current': _with_time(current),
+        'packages': [_with_time(item) for item in _list_packages(directory)],
+    })
+
+
+@app_update_bp.route('/app/update_manage')
+def app_update_manage():
+    """App 更新管理页：上传 APK、填写更新说明、查看历史包。"""
+    if not session.get('user_id'):
+        return redirect(url_for('main.login', next=request.url))
+    if not _is_system_manager():
+        try:
+            from routes import forbidden_page
+            return forbidden_page('无权限访问 App 更新管理')
+        except Exception:
+            return '无权限访问 App 更新管理', 403
+
+    directory = _update_dir()
+    meta = _load_meta(directory)
+    current = _pick(directory, meta)
+    return render_template(
+        'app_update_manage.html',
+        current=_with_time(current),
+        packages=[_with_time(item) for item in _list_packages(directory)],
+        meta=meta,
+        update_dir=directory,
+        max_mb=_max_upload_bytes() // (1024 * 1024),
+    )

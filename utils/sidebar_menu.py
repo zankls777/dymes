@@ -68,6 +68,7 @@ PAGE_DEFS = {
     'data_management': {'title': '数据备份管理', 'endpoint': 'main.data_management', 'tab': '数据备份管理', 'perm': 'can_data_management'},
     'menu_management': {'title': '菜单管理', 'endpoint': 'main.menu_management', 'tab': '菜单管理', 'perm': 'can_menu_management'},
     'shortcut_settings': {'title': '快捷键设置', 'endpoint': 'main.shortcut_settings', 'tab': '快捷键设置', 'perm': 'can_system_management'},
+    'app_update_manage': {'title': 'App更新管理', 'endpoint': 'app_update.app_update_manage', 'tab': 'App更新管理', 'perm': 'can_system_management'},
     'label_print': {'title': '标签打印', 'endpoint': 'main.label_print', 'tab': '标签打印', 'perm': 'can_label_print'},
     'about': {'title': '关于', 'endpoint': 'main.about', 'tab': '关于', 'perm': 'can_about'},
 }
@@ -117,6 +118,7 @@ ENTRY_DEFS = {
     'data_management': {'title': '数据备份管理', 'icon': 'fa-database', 'page': 'data_management', 'flat': True},
     'menu_management': {'title': '菜单管理', 'icon': 'fa-list', 'page': 'menu_management', 'flat': True},
     'shortcut_settings': {'title': '快捷键设置', 'icon': 'fa-link', 'page': 'shortcut_settings', 'flat': True},
+    'app_update_manage': {'title': 'App更新管理', 'icon': 'fa-android', 'page': 'app_update_manage', 'flat': True},
     'label_print': {'title': '标签打印', 'icon': 'fa-tags', 'page': 'label_print', 'flat': True},
     'about': {'title': '关于', 'icon': 'fa-info-circle', 'page': 'about', 'flat': True},
 }
@@ -142,7 +144,7 @@ DEFAULT_GROUPS = [
     ]},
     {'key': 'system', 'title': '系统管理', 'entries': [
         'user_management', 'operation_logs', 'data_management',
-        'menu_management', 'shortcut_settings', 'about',
+        'menu_management', 'shortcut_settings', 'app_update_manage', 'about',
     ]},
 ]
 
