@@ -585,6 +585,7 @@
                     <option value="set_group_permissions">设置权限组权限</option>
                     <option value="set_user_groups">设置用户权限组</option>
                     <option value="set_user_overrides">设置用户权限</option>
+                    <option value="system_update">系统更新</option>
                 </select>
                 <!-- 自定义可搜索下拉 -->
                 <div class="optype-select" id="optypeWrapper">
@@ -916,7 +917,9 @@ function getLogTypeClass(operationType) {
         'delete_defective': 'delete', 'export_defective': 'download',
         // RBAC
         'add_role': 'user', 'update_role': 'user', 'delete_role': 'user',
-        'set_role_permissions': 'user', 'set_user_roles': 'user', 'set_user_overrides': 'user'
+        'set_role_permissions': 'user', 'set_user_roles': 'user', 'set_user_overrides': 'user',
+        // 系统维护
+        'system_update': 'upload'
     };
     return typeMap[operationType] || 'user';
 }
@@ -983,7 +986,9 @@ function getOperationTypeName(operationType) {
         'delete_group': '删除权限组',
         'set_group_permissions': '设置权限组权限',
         'set_user_groups': '设置用户权限组',
-        'set_user_overrides': '设置用户权限'
+        'set_user_overrides': '设置用户权限',
+        // 系统维护
+        'system_update': '系统更新'
     };
     return nameMap[operationType] || operationType;
 }

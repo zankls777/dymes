@@ -148,6 +148,35 @@ def _api_guard():
     return None
 
 
+def _log_action(operation_type, operation_desc, target_type=None,
+                target_name=None, detail=None):
+    """写操作日志：延迟导入并兜底异常，日志失败不影响主流程。
+
+    operation_type 取值见 models/operation_log.py 的 OperationType 常量。
+    """
+    try:
+        from utils.operation_logger import log_action
+        return log_action(
+            operation_type=operation_type,
+            operation_desc=operation_desc,
+            target_type=target_type,
+            target_name=target_name,
+            detail=detail,
+        )
+    except Exception as exc:
+        try:
+            current_app.logger.warning('写操作日志失败: %s', exc)
+        except Exception:
+            pass
+        return False
+
+
+def _updater():
+    """延迟导入在线更新模块，便于测试替换且避免蓝图导入期加载网络依赖。"""
+    from utils import updater
+    return updater
+
+
 def _max_upload_bytes():
     """上传大小上限，默认 200MB，可用 APP_UPDATE_MAX_MB 配置覆盖。"""
     try:
@@ -334,6 +363,16 @@ def app_upload():
     if is_latest:
         # 只有成为当前最新版本时才更新发布说明，旧包上传不会顶掉新版说明
         _write_meta(directory, filename, request.form)
+    # 记录上传审计：操作人由 log_action 从 session 自动获取
+    _log_action(
+        'upload_file',
+        '上传APK: %s (versionCode=%s, versionName=%s, %s)' % (
+            filename, info['version_code'], info['version_name'],
+            '已发布' if is_latest else '未发布'),
+        target_type='file',
+        target_name=filename,
+        detail=filename,
+    )
     return jsonify({
         'success': True,
         'active': is_latest,
@@ -359,9 +398,78 @@ def app_packages():
     })
 
 
+# ---------------------------------------------------------------------------
+# 系统在线更新：查看版本信息、检查更新、触发更新
+# ---------------------------------------------------------------------------
+
+@app_update_bp.route('/api/app/system/status')
+def app_system_status():
+    """返回系统版本信息与当前更新任务进度，供管理页展示与轮询。"""
+    denied = _api_guard()
+    if denied:
+        return denied
+
+    updater = _updater()
+    try:
+        system = updater.get_system_info(current_app.config)
+    except Exception as exc:
+        current_app.logger.warning('读取系统版本信息失败: %s', exc)
+        system = {}
+    return jsonify({
+        'success': True,
+        'system': system,
+        'task': updater.get_update_status(),
+    })
+
+
+@app_update_bp.route('/api/app/system/check', methods=['POST'])
+def app_system_check():
+    """检查是否有新版本：网络异常转成 success=false，便于前端直接提示。"""
+    denied = _api_guard()
+    if denied:
+        return denied
+
+    try:
+        result = _updater().check_update()
+    except Exception as exc:
+        current_app.logger.warning('检查系统更新失败: %s', exc)
+        return jsonify({'success': False, 'error': str(exc)})
+    return jsonify({'success': True, 'result': result})
+
+
+@app_update_bp.route('/api/app/system/update', methods=['POST'])
+def app_system_update():
+    """触发后台更新任务：服务可能在完成后自动重启，前端需轮询状态。"""
+    denied = _api_guard()
+    if denied:
+        return denied
+
+    updater = _updater()
+    try:
+        updater.start_update_async()
+    except RuntimeError as exc:
+        # 已有任务在跑，属于可预期的并发冲突
+        return jsonify({'success': False, 'error': str(exc)}), 409
+    except Exception as exc:
+        current_app.logger.exception('启动系统更新失败')
+        return jsonify({'success': False, 'error': str(exc)}), 500
+
+    _log_action(
+        'system_update',
+        '触发系统在线更新',
+        target_type='system',
+        target_name='system',
+    )
+    return jsonify({
+        'success': True,
+        'message': '更新任务已启动',
+        'task': updater.get_update_status(),
+    })
+
+
 @app_update_bp.route('/app/update_manage')
 def app_update_manage():
-    """App 更新管理页：上传 APK、填写更新说明、查看历史包。"""
+    """App 更新管理页：上传 APK、填写更新说明、查看历史包与系统更新。"""
     if not session.get('user_id'):
         return redirect(url_for('main.login', next=request.url))
     if not _is_system_manager():
@@ -374,6 +482,19 @@ def app_update_manage():
     directory = _update_dir()
     meta = _load_meta(directory)
     current = _pick(directory, meta)
+
+    # 系统更新信息独立兜底：任一模块异常都不影响 APK 管理主流程
+    updater = _updater()
+    try:
+        system = updater.get_system_info(current_app.config)
+    except Exception as exc:
+        current_app.logger.warning('读取系统版本信息失败: %s', exc)
+        system = {}
+    try:
+        task = updater.get_update_status()
+    except Exception:
+        task = {'running': False, 'stage': 'idle', 'percent': 0}
+
     return render_template(
         'app_update_manage.html',
         current=_with_time(current),
@@ -381,4 +502,6 @@ def app_update_manage():
         meta=meta,
         update_dir=directory,
         max_mb=_max_upload_bytes() // (1024 * 1024),
+        system=system,
+        task=task,
     )

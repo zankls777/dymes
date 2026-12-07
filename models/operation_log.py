@@ -137,6 +137,8 @@ class OperationType:
     SUBMIT_DEFECTIVE = 'submit_defective'  # 提交不良品登记
     DELETE_DEFECTIVE = 'delete_defective'  # 删除不良品登记
     EXPORT_DEFECTIVE = 'export_defective'  # 导出不良品数据
+    # 系统维护
+    SYSTEM_UPDATE = 'system_update'  # 系统在线更新
 
 
 # 目标类型常量

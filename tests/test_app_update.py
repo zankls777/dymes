@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -179,6 +180,86 @@ class AppUploadTest(AppApiTestBase):
         resp = self.client.get('/app/update_manage')
         self.assertEqual(resp.status_code, 302)
         self.assertIn('/login', resp.headers['Location'])
+
+
+class AppSystemUpdateTest(AppApiTestBase):
+    """系统在线更新接口：鉴权、检查结果与触发更新。
+
+    更新能力全部来自 utils/updater.py，测试用 mock 替换，
+    避免真实访问 GitHub/Gitee，也不触发后台线程与进程重启。
+    """
+
+    def test_status_requires_login(self):
+        resp = self.client.get('/api/app/system/status')
+        self.assertEqual(resp.status_code, 401)
+
+    def test_status_rejects_non_manager(self):
+        self._login(admin=False)
+        resp = self.client.get('/api/app/system/status')
+        self.assertEqual(resp.status_code, 403)
+
+    def test_status_returns_system_and_task(self):
+        self._login()
+        system = {'mode': 'git', 'commit_short': 'abc1234'}
+        task = {'running': False, 'stage': 'idle', 'percent': 0}
+        with mock.patch('utils.updater.get_system_info', return_value=system), \
+                mock.patch('utils.updater.get_update_status', return_value=task):
+            resp = self.client.get('/api/app/system/status')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data['success'])
+        self.assertEqual(data['system']['commit_short'], 'abc1234')
+        self.assertEqual(data['task']['stage'], 'idle')
+
+    def test_check_reports_new_version(self):
+        self._login()
+        result = {'mode': 'git', 'update_available': True, 'behind': 2}
+        with mock.patch('utils.updater.check_update', return_value=result):
+            resp = self.client.post('/api/app/system/check')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data['success'])
+        self.assertTrue(data['result']['update_available'])
+        self.assertEqual(data['result']['behind'], 2)
+
+    def test_check_network_error_is_reported(self):
+        self._login()
+        with mock.patch('utils.updater.check_update',
+                        side_effect=RuntimeError('GitHub 与 Gitee 均无法连接')):
+            resp = self.client.post('/api/app/system/check')
+        # 网络失败属于业务提示，接口仍返回 200 让前端直接展示错误
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertFalse(data['success'])
+        self.assertIn('无法连接', data['error'])
+
+    def test_update_starts_task_and_writes_log(self):
+        self._login()
+        task = {'running': True, 'stage': 'check', 'percent': 2}
+        with mock.patch('utils.updater.start_update_async') as starter, \
+                mock.patch('utils.updater.get_update_status', return_value=task), \
+                mock.patch('routes_app_update._log_action') as logger:
+            resp = self.client.post('/api/app/system/update')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data['success'])
+        self.assertTrue(data['task']['running'])
+        starter.assert_called_once()
+        # 更新必须留审计记录：类型 system_update，目标为 system
+        logger.assert_called_once()
+        args, kwargs = logger.call_args
+        self.assertEqual(args[0], 'system_update')
+        self.assertEqual(kwargs.get('target_type'), 'system')
+
+    def test_update_conflict_returns_409(self):
+        self._login()
+        with mock.patch('utils.updater.start_update_async',
+                        side_effect=RuntimeError('已有更新任务正在进行，请稍候')):
+            resp = self.client.post('/api/app/system/update')
+        self.assertEqual(resp.status_code, 409)
+        data = resp.get_json()
+        self.assertFalse(data['success'])
+        self.assertIn('正在进行', data['error'])
 
 
 if __name__ == '__main__':
