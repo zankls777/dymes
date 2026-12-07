@@ -1,7 +1,7 @@
 """
 统一时间处理工具 - UTC+8时区
 """
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 try:
     from zoneinfo import ZoneInfo  # Python 3.9+
 except ImportError:
@@ -12,19 +12,19 @@ except ImportError:
 
 
 def get_utc8_time():
-    """获取UTC+8时区的当前时间（无时区信息，wall-clock时间）
-    
-    Returns:
-        datetime: UTC+8时区的当前时间，无时区信息
+    """获取 UTC+8 时区的当前时间（无时区信息的 wall-clock 时间）。
+
+    写入数据库的时间统一为 UTC+8 本地时刻，供前端直接展示。
+    兜底路径不依赖服务器系统时区：若 ZoneInfo 不可用，则用 UTC 基准 +8 小时硬算，
+    避免服务器时钟为 UTC 时退化成写入 UTC 却按 UTC+8 展示（慢 8 小时）。
     """
     try:
         if ZoneInfo is not None:
-            # 使用ZoneInfo获取UTC+8时间
             return datetime.now(ZoneInfo('Asia/Shanghai')).replace(tzinfo=None)
     except Exception:
         pass
-    # 降级方案：使用系统本地时间（假设系统时区已设置为UTC+8）
-    return datetime.now()
+    # 兜底：直接以 UTC 为基准偏移 +8 小时，任何系统时区下结果都一致
+    return (datetime.now(timezone.utc) + timedelta(hours=8)).replace(tzinfo=None)
 
 
 def format_utc8_time(dt):

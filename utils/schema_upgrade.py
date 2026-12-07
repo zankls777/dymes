@@ -67,6 +67,8 @@ COLUMN_UPGRADES = {
         ('lot_no', 'VARCHAR(100)'),
         ('check_at', 'DATETIME'),
         ('created_by_name', 'VARCHAR(80)'),
+        # 包装作业者：同一 LOT 多人作业时，包装录入需选择作业者，结算按作业者归属包装数量
+        ('operator', 'VARCHAR(50)'),
     ],
     'unit_price': [
         ('created_by_name', 'VARCHAR(80)'),

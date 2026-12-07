@@ -134,6 +134,7 @@
                                 <thead class="table-light">
                                     <tr>
                                         <th>入库日期</th>
+                                        <th>作业者</th>
                                         <th>LOT NO</th>
                                         <th>品番</th>
                                         <th>车种</th>
@@ -146,7 +147,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="list-tbody">
-                                    <tr><td colspan="10" class="text-center text-muted py-4">加载中…</td></tr>
+                                    <tr><td colspan="11" class="text-center text-muted py-4">加载中…</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -250,12 +251,14 @@
         // 单价是否可见（未授权则列表与弹窗均打码）
         const CAN_UNMASK = {{ 'true' if can_unmask else 'false' }};
         const PER_PAGE = 20;
-        const COLS = 10;
+        const COLS = 11;
         let curPage = 1;
         let cache = {};
-        // 当前 LOT 的可入库上限（计划登录数量优先，未登录则入荷数量）；null 表示无限制
+        // 当前 LOT 的可入库上限（计划登录数量）；null 表示无限制
         let lotQtyLimit = null;
         let lotQtyLimitSource = '';
+        // 该 LOT 是否未登录计划：true 时禁止保存，必须等生管登录计划后再继续
+        let lotPlanMissing = false;
 
         const modal = new bootstrap.Modal(document.getElementById('item-modal'));
         const tbody = document.getElementById('list-tbody');
@@ -338,6 +341,7 @@
                 if (CAN_DELETE) ops += `<button class="btn btn-sm btn-outline-danger" data-del="${g.id}">删除</button>`;
                 return `<tr>
                     <td>${esc(g.inbound_date)}</td>
+                    <td>${esc(g.operator) || '-'}</td>
                     <td>${esc(g.lot_no)}</td>
                     <td>${esc(g.pno)}</td>
                     <td>${esc(g.vehicle_type)}</td>
@@ -362,6 +366,7 @@
                 // 仅在有值时展示的次要信息，避免移动端空行
                 const metaParts = [];
                 if (g.vehicle_type) metaParts.push('车种 ' + esc(g.vehicle_type));
+                if (g.operator) metaParts.push('作业者 ' + esc(g.operator));
                 if (g.inbound_date) metaParts.push(esc(g.inbound_date));
                 metaParts.push('单价 ' + (CAN_UNMASK ? fmtPrice(g.unit_price) : '***'));
                 if (g.created_by_name) metaParts.push('操作人 ' + esc(g.created_by_name));
@@ -453,7 +458,7 @@
         function openModal(g) {
             document.getElementById('modal-title').textContent = g ? '编辑' : '新增';
             // 切换记录时清空上次的记忆，避免用错 LOT 的上限
-            lotQtyLimit = null; lotQtyLimitSource = '';
+            lotQtyLimit = null; lotQtyLimitSource = ''; lotPlanMissing = false;
             document.getElementById('f-id').value = g ? g.id : '';
             document.getElementById('f-date').value = g ? g.inbound_date : today();
             document.getElementById('f-lot').value = g ? g.lot_no : '';
@@ -478,7 +483,7 @@
         // 输入 LOT 后回车/失焦，自动带出品番、车种、作业者、单价
         function lookupLot() {
             const lot = document.getElementById('f-lot').value.trim();
-            if (!lot) { lotQtyLimit = null; lotQtyLimitSource = ''; return; }
+            if (!lot) { lotQtyLimit = null; lotQtyLimitSource = ''; lotPlanMissing = false; return; }
             // 带入库日期与作业者，便于后端匹配生效单价与倍数规则
             const qs = new URLSearchParams({lot_no: lot});
             const d = document.getElementById('f-date').value;
@@ -489,9 +494,12 @@
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success || !res.found) {
+                        // 未登录计划：标记阻断，保存时不允许继续
+                        lotQtyLimit = null; lotQtyLimitSource = ''; lotPlanMissing = true;
                         alert((res && res.message) || '未找到 LOT 资料');
                         return;
                     }
+                    lotPlanMissing = false;
                     const d = res.data;
                     // 记录该 LOT 的可入库上限，用于提交前预校验
                     lotQtyLimit = (d.qty_limit === null || d.qty_limit === undefined) ? null : parseInt(d.qty_limit, 10);
@@ -539,7 +547,9 @@
                 remark: document.getElementById('f-remark').value.trim()
             };
             if (!payload.inbound_date || !payload.pno) { alert('入库日期与品番为必填项'); return; }
-            // 提交前预校验：入库数量不得超过计划登录数量（未登录计划则按入荷数量）
+            // 该 LOT 未登录计划：阻断保存，必须等生管登录计划后再继续
+            if (lotPlanMissing) { alert('该 LOT 未登录计划，请联系生管登录计划后再继续'); return; }
+            // 提交前预校验：入库数量不得超过计划登录数量
             if (lotQtyLimit !== null && payload.inbound_qty > lotQtyLimit) {
                 alert(`入库数量（${payload.inbound_qty}）超出「${lotQtyLimitSource || '可入库上限'}」（${lotQtyLimit}）`);
                 return;

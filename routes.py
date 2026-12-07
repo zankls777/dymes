@@ -7772,6 +7772,18 @@ def _wire_return_match(lot_no, circuit_no):
         and (r.machine_no or WIRE_INCOMPLETE_REMARK in (r.remark or ''))
     ]
     lot_info = _wire_build_lot_info(rows, [lot]) if rows else {}
+    # 无匹配数据时（该 LOT 尚无扫描记录），仍回退 LOT 登录/快照里的品番，
+    # 保证返回确认记录能显示相关品番而不是空白
+    cur_info = lot_info.get(lot) or {}
+    if not (cur_info.get('part_no') or '').strip():
+        from models.lot_login_info import LotLoginInfo
+        lr = LotLoginInfo.query.filter_by(lot_no=lot).first()
+        if lr and (lr.part_no or '').strip():
+            lot_info[lot] = {
+                'part_no': lr.part_no or '',
+                'jx_eo': lr.jx_eo or cur_info.get('jx_eo') or '',
+                'vehicle_type': lr.vehicle_type or cur_info.get('vehicle_type') or '',
+            }
     details = []
     if matched_rows:
         _, subl_by_lot = _wire_load_snapshot_map(
@@ -8182,6 +8194,33 @@ def wire_return_confirm_save():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+def _wire_return_part_no_fallback(lot_nos):
+    """LOT -> 相关品番：无匹配数据时，从 LOT 登录 / 扫描记录快照兜底。
+
+    只返回有值的 LOT，调用方据此补齐返回确认记录中为空的品番。
+    """
+    from models.lot_login_info import LotLoginInfo
+    from models.wire_scan_record import WireScanRecord
+    lots = [l for l in (lot_nos or []) if l]
+    result = {}
+    if not lots:
+        return result
+    for lr in LotLoginInfo.query.filter(LotLoginInfo.lot_no.in_(lots)).all():
+        if (lr.part_no or '').strip():
+            result[lr.lot_no] = lr.part_no.strip()
+    missing = [l for l in lots if l not in result]
+    if missing:
+        for lot_no, part_no in (WireScanRecord.query
+                                .filter(WireScanRecord.lot_no.in_(missing),
+                                        WireScanRecord.part_no.isnot(None),
+                                        db.func.trim(WireScanRecord.part_no) != '')
+                                .with_entities(WireScanRecord.lot_no,
+                                               WireScanRecord.part_no).all()):
+            if lot_no not in result and (part_no or '').strip():
+                result[lot_no] = part_no.strip()
+    return result
+
+
 @main_bp.route('/wire/return_confirm/data')
 @login_required
 def wire_return_confirm_data():
@@ -8214,7 +8253,14 @@ def wire_return_confirm_data():
             except ValueError:
                 return jsonify({'success': False, 'error': '结束日期格式应为 YYYY-MM-DD'}), 400
         records = q.order_by(WireReturnConfirm.id.desc()).limit(500).all()
-        return jsonify({'success': True, 'records': [r.to_dict() for r in records]})
+        rows = [r.to_dict() for r in records]
+        # 无数据（品番为空）的记录：用 LOT 相关的品番兜底显示
+        fallback = _wire_return_part_no_fallback(
+            {x['lot_no'] for x in rows if not (x.get('part_no') or '').strip()})
+        for x in rows:
+            if not (x.get('part_no') or '').strip():
+                x['part_no'] = fallback.get(x['lot_no'], '')
+        return jsonify({'success': True, 'records': rows})
     except Exception as e:
         current_app.logger.error(f'查询补线返回确认失败: {e}')
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -8259,9 +8305,13 @@ def wire_return_confirm_download():
             c.font = Font(bold=True)
             c.fill = PatternFill('solid', fgColor='D9E1F2')
             c.alignment = Alignment(horizontal='center', vertical='center')
+        # 品番为空（无匹配数据）时同样用 LOT 相关品番兜底
+        empty_lots = {r.lot_no for r in records if not (r.part_no or '').strip() and r.lot_no}
+        fallback = _wire_return_part_no_fallback(empty_lots)
         for r in records:
             ws.append([
-                r.lot_no or '', r.circuit_no or '', r.part_no or '', r.spec or '',
+                r.lot_no or '', r.circuit_no or '',
+                (r.part_no or '').strip() or fallback.get(r.lot_no, ''), r.spec or '',
                 r.color or '', r.length or '', r.div_type or '',
                 r.wire_qty if r.wire_qty is not None else '',
                 '有数据' if r.matched else '无数据',

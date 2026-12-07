@@ -80,16 +80,13 @@
                             <table class="table table-hover table-sm align-middle">
                                 <thead class="table-light">
                                     <tr>
-                                        <th>检查日期</th>
-                                        <th>包装时间</th>
+                                        <th>包装日期</th>
                                         <th>LOT NO</th>
                                         <th>品番</th>
                                         <th>车种</th>
                                         <th>检查数量</th>
-                                        <th>合格</th>
-                                        <th>不合格</th>
-                                        <th>判定</th>
                                         <th>检查员</th>
+                                        <th>作业者</th>
                                         <th>备注</th>
                                         <th>操作人</th>
                                         <th>更新时间</th>
@@ -97,7 +94,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="list-tbody">
-                                    <tr><td colspan="14" class="text-center text-muted py-4">加载中…</td></tr>
+                                    <tr><td colspan="11" class="text-center text-muted py-4">加载中…</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -126,13 +123,8 @@
                     <input type="hidden" id="f-id">
                     <div class="row g-2 mb-2">
                         <div class="col-6">
-                            <label class="form-label">检查日期 <span class="text-danger">*</span></label>
-                            <input type="date" class="form-control" id="f-date">
-                        </div>
-                        <div class="col-6">
-                            <label class="form-label">包装时间</label>
-                            <input type="datetime-local" class="form-control" id="f-check-at"
-                                   title="留空则自动记录当前时间">
+                            <label class="form-label">包装日期 <span class="text-danger">*</span></label>
+                            <input type="datetime-local" class="form-control" id="f-check-at">
                         </div>
                         <div class="col-6">
                             <label class="form-label">LOT NO <span class="text-danger">*</span></label>
@@ -147,29 +139,20 @@
                             <label class="form-label">车种</label>
                             <input type="text" class="form-control" id="f-vehicle" maxlength="100">
                         </div>
-                        <div class="col-4">
+                        <div class="col-6">
                             <label class="form-label">检查数量 <span class="text-danger">*</span></label>
                             <input type="number" class="form-control" id="f-qty" min="0" value="0">
-                        </div>
-                        <div class="col-4">
-                            <label class="form-label">合格数量</label>
-                            <input type="number" class="form-control" id="f-ok" min="0" value="0">
-                        </div>
-                        <div class="col-4">
-                            <label class="form-label">不合格数量</label>
-                            <input type="number" class="form-control" id="f-ng" min="0" value="0">
-                        </div>
-                        <div class="col-6">
-                            <label class="form-label">判定结果</label>
-                            <select class="form-select" id="f-result">
-                                <option value="pending">待判定</option>
-                                <option value="ok">合格</option>
-                                <option value="ng">不合格</option>
-                            </select>
                         </div>
                         <div class="col-6">
                             <label class="form-label">检查员</label>
                             <input type="text" class="form-control" id="f-checker" maxlength="50">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label">作业者</label>
+                            <select class="form-select" id="f-operator"
+                                    title="包装归属作业者；同一 LOT 多人作业时选择本次包装的作业者">
+                                <option value="">未指定</option>
+                            </select>
                         </div>
                     </div>
                     <!-- LOT 反查提示：显示计划数量与已入库数量，供填写检查数量参考 -->
@@ -194,10 +177,13 @@
         const CAN_EDIT = {{ 'true' if can_edit else 'false' }};
         const CAN_DELETE = {{ 'true' if can_delete else 'false' }};
         const PER_PAGE = 20;
-        const COLS = 14;
+        const COLS = 11;
         let curPage = 1;
         let cache = {};
-        let lotLimit = null;  // LOT 可包装上限（null 表示无计划、不限制）
+        let lotLimit = null;  // 可包装上限（计划登录数量 − 已包装数量，null 表示不限制）
+        let lotLimitSource = '';  // 上限来源（计划登录数量）
+        // 该 LOT 是否未登录计划：true 时禁止保存，必须等生管登录计划后再继续
+        let lotPlanMissing = false;
 
         const modal = new bootstrap.Modal(document.getElementById('item-modal'));
         const tbody = document.getElementById('list-tbody');
@@ -211,6 +197,12 @@
             const m = String(d.getMonth() + 1).padStart(2, '0');
             const day = String(d.getDate()).padStart(2, '0');
             return `${d.getFullYear()}-${m}-${day}`;
+        }
+        // 当前时间（datetime-local 输入框格式：YYYY-MM-DDTHH:mm）
+        function nowLocal() {
+            const d = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
         }
         function buildQs(extra) {
             const qs = new URLSearchParams({page: curPage, per_page: PER_PAGE});
@@ -236,12 +228,6 @@
                 .catch(() => { tbody.innerHTML = '<tr><td colspan="' + COLS + '" class="text-center text-danger py-4">加载失败</td></tr>'; });
         }
 
-        function resultBadge(r) {
-            if (r === 'ok') return '<span class="badge bg-success">合格</span>';
-            if (r === 'ng') return '<span class="badge bg-danger">不合格</span>';
-            return '<span class="badge bg-warning text-dark">待判定</span>';
-        }
-
         function renderRows(items) {
             cache = {};
             items.forEach(i => { cache[i.id] = i; });
@@ -254,16 +240,13 @@
                 if (CAN_EDIT) ops += `<button class="btn btn-sm btn-outline-primary mr-1" data-edit="${g.id}">编辑</button>`;
                 if (CAN_DELETE) ops += `<button class="btn btn-sm btn-outline-danger" data-del="${g.id}">删除</button>`;
                 return `<tr>
-                    <td>${esc(g.check_date)}</td>
-                    <td class="text-nowrap small">${esc(g.check_at) || '-'}</td>
+                    <td class="text-nowrap">${esc(g.pack_date) || '-'}</td>
                     <td>${esc(g.lot_no)}</td>
                     <td>${esc(g.pno)}</td>
                     <td>${esc(g.vehicle_type)}</td>
                     <td>${g.check_qty}</td>
-                    <td class="text-success">${g.ok_qty}</td>
-                    <td class="text-danger">${g.ng_qty}</td>
-                    <td>${resultBadge(g.result)}</td>
                     <td>${esc(g.checker)}</td>
+                    <td>${esc(g.operator)}</td>
                     <td>${esc(g.remark)}</td>
                     <td>${esc(g.created_by_name)}</td>
                     <td>${esc(g.updated_at) || '-'}</td>
@@ -291,23 +274,43 @@
             ul.innerHTML = html;
         }
 
+        // 重建「作业者」下拉：候选来自该 LOT 的生产入库记录；
+        // 保留当前值，历史值不在候选里时也补一个选项，避免编辑时丢失
+        function setOperatorOptions(list, keep) {
+            const sel = document.getElementById('f-operator');
+            const cur = (keep === undefined) ? sel.value : (keep || '');
+            const names = Array.from(new Set((list || []).filter(Boolean)));
+            if (cur && names.indexOf(cur) === -1) names.unshift(cur);
+            sel.innerHTML = '';
+            const mkOpt = (v, label) => {
+                const o = document.createElement('option');
+                o.value = v;
+                o.textContent = label;
+                sel.appendChild(o);
+            };
+            mkOpt('', '未指定');
+            names.forEach(n => mkOpt(n, n));
+            sel.value = cur;
+        }
+
         function openModal(g) {
             document.getElementById('modal-title').textContent = g ? '编辑' : '新增';
             document.getElementById('f-id').value = g ? g.id : '';
-            document.getElementById('f-date').value = g ? g.check_date : today();
             document.getElementById('f-lot').value = g ? g.lot_no : '';
             document.getElementById('f-pno').value = g ? g.pno : '';
             document.getElementById('f-vehicle').value = g ? g.vehicle_type : '';
             document.getElementById('f-qty').value = g ? g.check_qty : 0;
-            document.getElementById('f-ok').value = g ? g.ok_qty : 0;
-            document.getElementById('f-ng').value = g ? g.ng_qty : 0;
-            document.getElementById('f-result').value = g ? (g.result || 'pending') : 'pending';
             document.getElementById('f-checker').value = g ? g.checker : '';
+            // 作业者：编辑时回填原值，新增时清空待 LOT 反查带出候选
+            setOperatorOptions([], g ? (g.operator || '') : '');
             document.getElementById('f-remark').value = g ? g.remark : '';
-            // 包装时间：仅编辑时回填原值；新增留空由服务端取当前时间
-            document.getElementById('f-check-at').value = g && g.check_at ? g.check_at.slice(0, 16) : '';
+            // 包装日期：编辑回填原值，新增默认当前时间（可手工调整）
+            document.getElementById('f-check-at').value = g && g.check_at
+                ? g.check_at.slice(0, 16).replace(' ', 'T') : nowLocal();
             document.getElementById('lot-hint').style.display = 'none';
             lotLimit = null;  // 重置上限，待重新反查后刷新
+            lotLimitSource = '';
+            lotPlanMissing = false;  // 重置「未登录计划」标记
             modal.show();
             // 编辑时自动按 LOT 反查，带出可包装上限供校验
             if (g) { lookupLot(); }
@@ -323,22 +326,37 @@
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success || !res.found) {
+                        // 未登录计划：标记阻断，保存时不允许继续
+                        lotPlanMissing = true;
+                        lotLimit = null; lotLimitSource = '';
                         hint.style.display = 'block';
                         hint.className = 'alert alert-warning py-2 px-3 mb-2 small';
                         hint.textContent = (res && res.message) || '未找到该 LOT 的资料';
                         return;
                     }
+                    lotPlanMissing = false;
                     const d = res.data;
                     document.getElementById('f-pno').value = d.pno || '';
                     document.getElementById('f-vehicle').value = d.vehicle_type || '';
-                    // 记录可包装上限（计划数量 − 已登记包装数量），供提交前校验
+                    // 记录可包装上限（计划登录数量 − 已登记包装数量），供提交前校验
                     lotLimit = (d.pack_qty_limit === null || d.pack_qty_limit === undefined)
                         ? null : Number(d.pack_qty_limit);
+                    lotLimitSource = d.pack_qty_limit_source || '';
                     hint.style.display = 'block';
                     hint.className = 'alert alert-info py-2 px-3 mb-2 small';
                     let txt = `计划数量：${d.plan_qty || 0}　已生产入库数量：${d.inbound_qty || 0}`;
                     if (lotLimit !== null) {
-                        txt += `　可包装上限：${lotLimit}`;
+                        txt += `　可包装上限（${lotLimitSource || '计划数量'}−已包装）：${lotLimit}`;
+                    }
+                    // 作业者候选：单人作业自动选中，多人作业提示手动选择包装归属
+                    const opList = d.operators || [];
+                    setOperatorOptions(opList, document.getElementById('f-operator').value);
+                    if (opList.length > 1) {
+                        txt += `　生产作业者：${opList.join('、')}（多人作业，请选择本次包装的作业者）`;
+                        hint.className = 'alert alert-warning py-2 px-3 mb-2 small';
+                    } else if (opList.length === 1) {
+                        document.getElementById('f-operator').value = opList[0];
+                        txt += `　生产作业者：${opList[0]}`;
                     }
                     hint.textContent = txt;
                 })
@@ -371,24 +389,23 @@
         function save() {
             const id = document.getElementById('f-id').value;
             const payload = {
-                check_date: document.getElementById('f-date').value,
-                check_at: document.getElementById('f-check-at').value,   // 包装时间（可空）
+                check_at: document.getElementById('f-check-at').value,   // 包装日期（含时间，必填）
                 lot_no: document.getElementById('f-lot').value.trim(),
                 pno: document.getElementById('f-pno').value.trim(),
                 vehicle_type: document.getElementById('f-vehicle').value.trim(),
                 check_qty: parseInt(document.getElementById('f-qty').value, 10) || 0,
-                ok_qty: parseInt(document.getElementById('f-ok').value, 10) || 0,
-                ng_qty: parseInt(document.getElementById('f-ng').value, 10) || 0,
-                result: document.getElementById('f-result').value,
                 checker: document.getElementById('f-checker').value.trim(),
+                operator: document.getElementById('f-operator').value,   // 包装归属作业者
                 remark: document.getElementById('f-remark').value.trim()
             };
-            if (!payload.check_date || !payload.pno) { alert('检查日期与品番为必填项'); return; }
+            if (!payload.check_at || !payload.pno) { alert('包装日期与品番为必填项'); return; }
             if (!payload.lot_no) { alert('LOT NO 为必填项'); return; }
             if (!payload.check_qty) { alert('检查数量为必填项'); return; }
-            // 包装数量不得超过计划登录数量（已反查并记录上限时生效）
+            // 该 LOT 未登录计划：阻断保存，必须等生管登录计划后再继续
+            if (lotPlanMissing) { alert('该 LOT 未登录计划，请联系生管登录计划后再继续'); return; }
+            // 包装数量不得超过可包装上限（计划登录数量 − 已包装；已反查时生效）
             if (lotLimit !== null && payload.check_qty > lotLimit) {
-                alert(`包装数量（${payload.check_qty}）超出「计划登录数量」可包装上限（${lotLimit}）`);
+                alert(`包装数量（${payload.check_qty}）超出「${lotLimitSource || '计划登录数量'}」可包装上限（${lotLimit}）`);
                 return;
             }
             fetch(id ? (API + '/' + id) : API, {

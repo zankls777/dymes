@@ -2,14 +2,15 @@
 """MES 结算清单模块蓝图（原「MES 分组」页面改造而来）
 
 功能：列出指定区间内作业的品番 / LOT / 作业者 / 计划数量 / 作业数量(生产入库) /
-包装数量与包装时间(品质检查)，并显示单价与结算金额（结算金额 = 单价 × 数量）。
+包装数量与包装时间(品质检查)，并显示单价与结算金额。
 
 数据关联键：品番(pno) + LOT(lot_no) + 作业者(operator)。
     - 作业者：同一品番+LOT 下不同作业者单独成行，不合并
     - 计划数量：plan_login.plan_qty
-    - 作业数量：production_inbound.inbound_qty 汇总
-    - 包装数量/时间：quality_check.check_qty 汇总，包装时间取该 LOT 最新更新时间(updated_at)
-    - 单价：unit_price 按品番取生效日期 <= 区间内的最新一条
+    - 作业数量：production_inbound.inbound_qty 汇总（按作业者）
+    - 包装数量/时间：每条 quality_check 记录独立成行，不跨记录/包装日期合并
+    - 单价倍数：按 作业者 + 包装日期 + 品番 匹配 PriceMultiplier，无匹配按 1.0
+    - 最终单价：品番基价 × 单价倍数；结算 = 包装数量 × 最终单价
 
 币种处理：unit_price 存在 CNY/JPY/USD 多币种，按币种分组汇总金额，
           不做汇率换算，避免引入不准确的换算结果。
@@ -20,7 +21,7 @@
 import csv
 import io
 import logging
-from datetime import datetime
+from datetime import datetime, date
 
 from flask import (
     Blueprint, request, jsonify, render_template, redirect, url_for,
@@ -179,225 +180,330 @@ def _pno_customer_map(pnos, date_from, date_to):
     return result
 
 
-def _prod_amount_group(date_from, date_to, extra_filters=None):
-    """按 (pno, lot_no, operator) 汇总生产入库数量、金额与单价集合。
+def _pno_price_info_map(pnos):
+    """批量取品番最新单价与币种：返回 {pno: (price, currency)}。
 
-    金额口径 = Σ(每条入库记录的 unit_price × inbound_qty)，逐条累加，
-    避免同一 LOT 存在多条不同单价时用平均单价造成误差。
-    按作业者分组：不同作业者的数据不合并，便于区分与结算。
-    返回 {(pno, lot_no, operator): {'qty': 数量合计, 'amount': 金额合计,
-                                    'prices': 去重后升序单价列表}}。
+    作为「单价（基价）」列：取生效日期不晚于今天的最新一条。
+    最终单价优先用生产入库快照；无入库记录时回退该基价。
+    """
+    if not pnos:
+        return {}
+    from app_factory import db
+    from models.unit_price import UnitPrice
+    today = date.today()
+    result = {}
+    rows = (UnitPrice.query.filter(UnitPrice.pno.in_(list(pnos)))
+            .order_by(UnitPrice.pno.asc(), UnitPrice.effective_date.desc(), UnitPrice.id.desc())
+            .all())
+    for r in rows:
+        if r.pno in result:
+            continue
+        if r.effective_date and r.effective_date > today:
+            continue
+        if r.unit_price is not None:
+            result[r.pno] = (float(r.unit_price), (r.currency or 'CNY').upper())
+    return result
+
+
+def _lot_remark_map(date_from, date_to):
+    """收集计划登录 / 生产入库 / 品质检查三个环节的备注。
+
+    返回 {(pno, lot_no): [备注...]}：同一 LOT 内按环节顺序去重，
+    由 _build_settlement 只在该 LOT 首行展示。
+    """
+    from app_factory import db
+    from models.plan_login import PlanLogin
+    from models.production_inbound import ProductionInbound
+    from models.quality_check import QualityCheck
+
+    result = {}
+
+    def _collect(query, model, date_field):
+        """按区间查询某表备注并合并去重。"""
+        if date_field and (date_from or date_to):
+            col = getattr(model, date_field)
+            if date_from:
+                query = query.filter(col >= date_from)
+            if date_to:
+                query = query.filter(col <= date_to)
+        for pno, lot, remark in query.all():
+            text = (remark or '').strip()
+            if not text:
+                continue
+            lst = result.setdefault((pno or '', lot or ''), [])
+            if text not in lst:
+                lst.append(text)
+
+    _collect(db.session.query(PlanLogin.pno, PlanLogin.lot_no, PlanLogin.remark),
+             PlanLogin, 'plan_date')
+    _collect(db.session.query(ProductionInbound.pno, ProductionInbound.lot_no,
+                              ProductionInbound.remark),
+             ProductionInbound, 'inbound_date')
+    _collect(db.session.query(QualityCheck.pno, QualityCheck.lot_no,
+                              QualityCheck.remark),
+             QualityCheck, 'check_date')
+    return result
+
+
+def _prod_group(date_from, date_to):
+    """按 (品番, LOT, 作业者) 汇总生产入库数量与最晚入库日期。
+
+    生产数量只用于展示进度，不参与单价/金额计算；
+    最晚入库日期用于「有生产无包装」行预览倍数规则。
     """
     from app_factory import db
     from models.production_inbound import ProductionInbound
 
-    amount_expr = db.func.coalesce(
-        db.func.sum(ProductionInbound.unit_price * ProductionInbound.inbound_qty), 0)
-    qty_expr = db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0)
-    op_col = ProductionInbound.operator
-    q = db.session.query(ProductionInbound.pno, ProductionInbound.lot_no, op_col,
-                         qty_expr, amount_expr)
+    q = db.session.query(
+        ProductionInbound.pno, ProductionInbound.lot_no, ProductionInbound.operator,
+        db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0),
+        db.func.max(ProductionInbound.inbound_date),
+    )
     if date_from:
         q = q.filter(ProductionInbound.inbound_date >= date_from)
     if date_to:
         q = q.filter(ProductionInbound.inbound_date <= date_to)
-    for col, val in (extra_filters or []):
-        q = q.filter(col == val)
-    q = q.group_by(ProductionInbound.pno, ProductionInbound.lot_no, op_col)
-    summary = {(pno or '', lot or '', op or ''): {'qty': int(qty or 0),
-                                                  'amount': float(amt or 0.0),
-                                                  'prices': []}
-               for pno, lot, op, qty, amt in q.all()}
-
-    # 收集各 (品番,LOT,作业者) 出现的不同单价（去重升序），供前端判断是否「多单价」
-    p_q = db.session.query(ProductionInbound.pno, ProductionInbound.lot_no, op_col,
-                           ProductionInbound.unit_price).distinct()
-    if date_from:
-        p_q = p_q.filter(ProductionInbound.inbound_date >= date_from)
-    if date_to:
-        p_q = p_q.filter(ProductionInbound.inbound_date <= date_to)
-    for col, val in (extra_filters or []):
-        p_q = p_q.filter(col == val)
-    for pno, lot, op, price in p_q.all():
-        key = (pno or '', lot or '', op or '')
-        if key in summary:
-            summary[key]['prices'].append(float(price or 0.0))
-    for item in summary.values():
-        item['prices'] = sorted(set(item['prices']))
-    return summary
+    q = q.group_by(ProductionInbound.pno, ProductionInbound.lot_no,
+                   ProductionInbound.operator)
+    return {(pno or '', lot or '', (op or '').strip()):
+            {'qty': int(qty or 0), 'last_date': last_date}
+            for pno, lot, op, qty, last_date in q.all()}
 
 
-def _pack_group(pack_from=None, pack_to=None, extra_filters=None):
-    """按 (pno, lot_no) 汇总品质检查的包装数量与包装时间。
+def _pack_records(date_from, date_to, pack_from=None, pack_to=None):
+    """取品质检查(包装)记录，每条记录独立返回，不合并。
 
-    包装时间取品质检查记录的「更新时间」(updated_at)：一条 LOT 可能有多条
-    包装记录，取其中最晚的更新时间作为该 LOT 的包装时间（只展示一条）。
-    可按 [pack_from, pack_to] 精确到分钟的区间过滤。
-    返回 {(pno, lot_no): {'qty': 包装数量, 'time': 包装时间}}。
+    返回 [(记录, 包装时间 datetime 或 None), ...]，按包装时间升序。
+    日期区间按 check_date 过滤；包装时间区间按 check_at 过滤，
+    check_at 为空时回退 check_date 当天 00:00。
     """
-    from app_factory import db
     from models.quality_check import QualityCheck
 
-    qty_expr = db.func.coalesce(db.func.sum(QualityCheck.check_qty), 0)
-    q = db.session.query(QualityCheck.pno, QualityCheck.lot_no, qty_expr)
-    q = _filter_pack_time(q, QualityCheck, pack_from, pack_to)
-    for col, val in (extra_filters or []):
-        q = q.filter(col == val)
-    q = q.group_by(QualityCheck.pno, QualityCheck.lot_no)
-    summary = {(pno or '', lot or ''): {'qty': int(qty or 0), 'time': None}
-               for pno, lot, qty in q.all()}
+    q = QualityCheck.query
+    if date_from:
+        q = q.filter(QualityCheck.check_date >= date_from)
+    if date_to:
+        q = q.filter(QualityCheck.check_date <= date_to)
+    q = q.order_by(QualityCheck.check_date.asc(), QualityCheck.check_at.asc(),
+                   QualityCheck.id.asc())
 
-    # 逐行取更新时间（跨库 MIN/MAX 对时间字段表现不一致，故在 Python 侧取最大值）
-    t_q = db.session.query(QualityCheck.pno, QualityCheck.lot_no, QualityCheck.updated_at)
-    t_q = _filter_pack_time(t_q, QualityCheck, pack_from, pack_to)
-    for col, val in (extra_filters or []):
-        t_q = t_q.filter(col == val)
-    for pno, lot, updated_at in t_q.all():
-        item = summary.get((pno or '', lot or ''))
-        if item is None or updated_at is None:
-            continue
-        if item['time'] is None or updated_at > item['time']:
-            item['time'] = updated_at
-    return summary
+    # 上界为整点时补到 59 秒，避免漏掉同一分钟内的记录
+    end = pack_to
+    if end and end.second == 0 and end.microsecond == 0:
+        end = end.replace(second=59)
+
+    result = []
+    for rec in q.all():
+        if rec.check_at:
+            pack_dt = rec.check_at
+        elif rec.check_date:
+            pack_dt = datetime.combine(rec.check_date, datetime.min.time())
+        else:
+            pack_dt = None
+        if pack_from or end:
+            if pack_dt is None:
+                continue
+            if pack_from and pack_dt < pack_from:
+                continue
+            if end and pack_dt > end:
+                continue
+        result.append((rec, pack_dt))
+    return result
 
 
-def _filter_pack_time(query, Model, pack_from, pack_to):
-    """按包装时间（品质检查更新时间）区间过滤查询；边界含端。"""
-    if pack_from:
-        query = query.filter(Model.updated_at >= pack_from)
-    if pack_to:
-        # 上界若为整点（秒/微秒为 0）则补足到该分钟 59 秒，避免漏掉同分钟数据
-        end = pack_to
-        if end.second == 0 and end.microsecond == 0:
-            end = end.replace(second=59)
-        query = query.filter(Model.updated_at <= end)
-    return query
+def _match_multiplier(operator, on_date, pno):
+    """按 作业者 + 日期 + 品番 匹配单价倍数；无匹配或作业者为空按 1.0。"""
+    if not operator or not on_date:
+        return 1.0
+    from routes_mes_modules import _match_price_multiplier
+    value, _rule = _match_price_multiplier(operator, on_date, pno or '')
+    return float(value) if value is not None else 1.0
 
 
 def _build_settlement(date_from, date_to, operator=None, customer=None,
                       pack_from=None, pack_to=None):
-    """按区间聚合结算数据，返回行列表（每行一个 品番+LOT+作业者）。
+    """生成结算清单：每条品质检查(包装)记录独立成行，不跨记录/包装日期合并。
 
-    分组口径：以生产入库的 (品番, LOT, 作业者) 为主键，同一品番+LOT 下
-              不同作业者单独成行，不合并。计划/包装数量按其 (品番, LOT)
-              归属到相关作业者行（若该 LOT 无生产入库，则作业者留空另起一行）。
-    区间口径：计划/作业 按各自日期字段 [date_from, date_to] 过滤。
-    包装时间：包装数量与包装时间只统计品质检查 updated_at 落在 [pack_from, pack_to] 的记录。
-    金额口径：结算金额 = Σ(生产入库单价 × 生产入库数量)，逐条累加。
-    筛选：operator 按作业者(生产入库)过滤，customer 按客户(计划登录)过滤。
+    列口径（与页面 13 列一致）：
+        LOT数量 / 计划数量：plan_login.plan_qty（同一 LOT 仅首行展示）
+        生产数量：production_inbound.inbound_qty 汇总
+                  （同一 品番+LOT+作业者 仅首行展示）
+        包装数量 / 包装时间：该条 quality_check 记录的值，每条记录一行
+        单价：品番最新生效单价（基价）
+        单价倍数：按 作业者 + 包装日期 + 品番 匹配 PriceMultiplier，无匹配 1.0
+        最终单价：单价 × 单价倍数
+        结算：包装数量 × 最终单价（仅包装数量 > 0 时计算）
+        备注：计划登录 / 生产入库 / 品质检查三环节备注，同一 LOT 仅首行展示
+
+    行来源：包装记录逐条成行；有生产无包装的作业者补待包装行；
+            仅有计划的 LOT 补一行（作业者为空），保证进度可见。
     """
     from models.plan_login import PlanLogin
-    from models.production_inbound import ProductionInbound
 
-    # 作业者筛选作用于生产入库(作业数量/金额)
-    prod_filters = []
-    if operator:
-        prod_filters.append((ProductionInbound.operator, operator))
-    # 客户筛选作用于计划登录(计划数量)
-    plan_filters = []
+    plan_map = _sum_by_lot(PlanLogin, 'plan_qty', 'plan_date', date_from, date_to)
+    prod_group = _prod_group(date_from, date_to)
+    pack_records = _pack_records(date_from, date_to, pack_from, pack_to)
+
+    # 涉及到的品番：计划 / 生产 / 包装三处合并
+    pnos = {pno for pno, _lot in plan_map}
+    pnos |= {pno for pno, _lot, _op in prod_group}
+    pnos |= {(rec.pno or '').strip() for rec, _dt in pack_records}
+    pnos.discard('')
+
+    price_info = _pno_price_info_map(pnos)
+    remark_map = _lot_remark_map(date_from, date_to)
+
+    # 客户过滤：先确定允许的品番集合，再在生成行时过滤
+    allowed_pnos = None
     if customer:
-        plan_filters.append((PlanLogin.customer, customer))
+        customer_map = _pno_customer_map(pnos, date_from, date_to)
+        allowed_pnos = {p for p in pnos if customer_map.get(p) == customer}
 
-    plan_map = _sum_by_lot(PlanLogin, 'plan_qty', 'plan_date', date_from, date_to,
-                           extra_filters=plan_filters)
-    prod_group = _prod_amount_group(date_from, date_to, extra_filters=prod_filters)
-    pack_group = _pack_group(pack_from=pack_from, pack_to=pack_to)
+    def _keep(pno, op):
+        """行级过滤：品番（客户）与作业者。"""
+        if allowed_pnos is not None and pno not in allowed_pnos:
+            return False
+        return not operator or (op or '') == operator
 
-    # LOT 级数据：计划数量、客户、包装数量/时间 均按 (品番, LOT) 归属
-    lot_keys = set(plan_map) | {(pno, lot) for pno, lot, _op in prod_group} | set(pack_group)
-    pnos = {pno for pno, _lot in lot_keys if pno}
-    customer_map = _pno_customer_map(pnos, date_from, date_to)
-
-    # 汇总每个 (品番, LOT) 下出现过的作业者（含空作业者）
-    operators_map = {}
+    # 同一 LOT 出现过的具名作业者，用于多人作业提示
+    lot_ops = {}
     for pno, lot, op in prod_group:
-        operators_map.setdefault((pno, lot), set()).add(op)
+        if op:
+            lot_ops.setdefault((pno, lot), set()).add(op)
+    for rec, _dt in pack_records:
+        op = (rec.operator or '').strip()
+        if op:
+            lot_ops.setdefault(((rec.pno or '').strip(),
+                                (rec.lot_no or '').strip()), set()).add(op)
+
+    def _base_row(pno, lot, op):
+        """构造一行公共字段：数量/金额由调用方按记录覆盖。"""
+        base_price, currency = price_info.get(pno, (0.0, 'CNY'))
+        plan_qty = int(plan_map.get((pno, lot), 0))
+        return {
+            'pno': pno, 'lot_no': lot, 'operator': op,
+            'lot_qty': plan_qty, 'plan_qty': plan_qty,
+            'work_qty': 0, 'pack_qty': 0, 'pack_time': '',
+            'price': round(base_price, 4) if base_price else '',
+            'multiplier': 1.0 if base_price else '',
+            'final_price': round(base_price, 4) if base_price else '',
+            'amount': '', 'remark': '', 'currency': currency,
+        }
 
     rows = []
-    for pno, lot in lot_keys:
-        plan_qty = plan_map.get((pno, lot), 0)
-        pack = pack_group.get((pno, lot)) or {'qty': 0, 'time': None}
-        # 该 LOT 出现的作业者集合；无生产入库记录时用空作业者占位
-        ops = operators_map.get((pno, lot)) or {''}
-        for op in ops:
-            prod = prod_group.get((pno, lot, op)) or {'qty': 0, 'amount': 0.0, 'prices': []}
-            work_qty = prod['qty']
-            prices = prod['prices']
-            if work_qty > 0:
-                amount = round(prod['amount'], 2)
-                # 单一口径直接展示该单价；多单价留空由 price_text 提示
-                unit_price = prices[0] if len(prices) == 1 else ''
-                multi_price = len(prices) > 1
-            else:
-                unit_price = ''
-                amount = ''
-                multi_price = False
-            # price_text：单价列展示文本（多单价时显示区间，如 "0 ~ 9"）
-            if work_qty <= 0:
-                price_text = ''
-            elif multi_price:
-                price_text = f"{_fmt_price(prices[0])} ~ {_fmt_price(prices[-1])}"
-            else:
-                price_text = _fmt_price(prices[0])
-            rows.append({
-                'pno': pno, 'lot_no': lot, 'operator': op,
-                'customer': customer_map.get(pno, ''),
-                'plan_qty': plan_qty, 'work_qty': work_qty, 'pack_qty': pack['qty'],
-                'pack_time': _fmt_dt(pack['time']),
-                'unit_price': unit_price,
-                'price_text': price_text,
-                'multi_price': multi_price,
-                'currency': 'CNY' if work_qty > 0 else '',
-                'amount': amount,
-            })
+    packed_keys = set()   # 已有包装记录的 (品番,LOT,作业者)
 
-    # 排序：品番 -> LOT -> 作业者，便于阅读与对账
-    rows.sort(key=lambda r: (r['pno'], r['lot_no'], r['operator']))
+    # 1) 包装记录逐条成行：数量/时间/倍数均取该条记录，不合并
+    for rec, pack_dt in pack_records:
+        pno = (rec.pno or '').strip()
+        lot = (rec.lot_no or '').strip()
+        op = (rec.operator or '').strip()
+        if not _keep(pno, op):
+            continue
+        row = _base_row(pno, lot, op)
+        base_price = float(row['price']) if row['price'] != '' else 0.0
+        # 包装日期用于匹配倍数：优先 check_at 的日期，缺失回退 check_date
+        on_date = pack_dt.date() if pack_dt else rec.check_date
+        multiplier = _match_multiplier(op, on_date, pno)
+        final_price = round(base_price * multiplier, 4) if base_price else 0.0
+        pack_qty = int(rec.check_qty or 0)
+        row.update({
+            'pack_qty': pack_qty,
+            'pack_time': pack_dt.strftime('%Y-%m-%d %H:%M') if pack_dt else '',
+            'multiplier': round(multiplier, 4) if base_price else '',
+            'final_price': round(final_price, 4) if final_price else '',
+            'amount': (round(pack_qty * final_price, 2)
+                       if (pack_qty > 0 and final_price > 0) else ''),
+        })
+        rows.append(row)
+        packed_keys.add((pno, lot, op))
+
+    # 2) 有生产但无包装的作业者：补待包装行（数量 0、金额空）
+    for (pno, lot, op), info in prod_group.items():
+        if (pno, lot, op) in packed_keys or not _keep(pno, op):
+            continue
+        row = _base_row(pno, lot, op)
+        base_price = float(row['price']) if row['price'] != '' else 0.0
+        # 未包装时倍数按最晚入库日期预览，金额仍不计算
+        multiplier = _match_multiplier(op, info.get('last_date'), pno)
+        final_price = round(base_price * multiplier, 4) if base_price else 0.0
+        row.update({
+            'multiplier': round(multiplier, 4) if base_price else '',
+            'final_price': round(final_price, 4) if final_price else '',
+        })
+        rows.append(row)
+
+    # 3) 仅有计划的 LOT：补一行（作业者空），保证计划进度可见
+    active_lots = {(r['pno'], r['lot_no']) for r in rows}
+    for (pno, lot), _plan_qty in plan_map.items():
+        if (pno, lot) in active_lots or operator or not _keep(pno, ''):
+            continue
+        rows.append(_base_row(pno, lot, ''))
+
+    # 排序：品番 -> LOT -> 已包装在前按包装时间升序 -> 作业者
+    rows.sort(key=lambda r: (r['pno'], r['lot_no'], r['pack_time'] == '',
+                             r['pack_time'] or '', r['operator']))
+
+    # 同一 LOT 仅首行展示 LOT数量/计划数量/备注；
+    # 同一 品番+LOT+作业者 仅首行展示生产数量
+    seen_lot = set()
+    seen_work = set()
+    for r in rows:
+        lot_key = (r['pno'], r['lot_no'])
+        if lot_key in seen_lot:
+            r['lot_qty'] = ''
+            r['plan_qty'] = ''
+            r['remark'] = ''
+        else:
+            seen_lot.add(lot_key)
+            lot_remarks = list(remark_map.get(lot_key, []))
+            if len(lot_ops.get(lot_key) or ()) > 1 and not lot_remarks:
+                lot_remarks.append('当同一个LOT多人作业时，包装时选择作业者')
+            r['remark'] = '；'.join(lot_remarks)
+        work_key = (r['pno'], r['lot_no'], r['operator'])
+        if work_key in seen_work:
+            r['work_qty'] = ''
+        else:
+            seen_work.add(work_key)
+            r['work_qty'] = int((prod_group.get(work_key) or {}).get('qty', 0))
     return rows
 
 
-def _fmt_dt(dt):
-    """包装时间格式化：'YYYY-MM-DD HH:MM:SS'，空值返回 ''。"""
-    return dt.strftime('%Y-%m-%d %H:%M:%S') if dt else ''
-
-
-def _fmt_price(v):
-    """单价展示格式化：去掉多余的尾随 0（如 9.0000 -> 9，0.429 -> 0.429）。"""
-    text = f"{float(v):.4f}".rstrip('0').rstrip('.')
-    return text or '0'
-
-
 def _mask_settlement(rows, summary):
-    """脱敏：抹去单价/币种/金额相关字段，仅保留数量等非敏感数据。
+    """脱敏：抹去单价/倍数/最终单价/币种/金额，仅保留数量等非敏感数据。
 
     未获「查看结算单价/金额」权限时，服务端必须移除敏感值，
     避免仅靠前端打码而被直接调用接口绕过。
     """
     for r in rows:
-        r['unit_price'] = ''
-        r['price_text'] = ''
-        r['multi_price'] = False
+        r['price'] = ''
+        r['multiplier'] = ''
+        r['final_price'] = ''
         r['currency'] = ''
         r['amount'] = ''
-    # 汇总仅保留作业数量，金额归空
-    masked = [{'currency': '', 'work_qty': s['work_qty'], 'amount': ''}
+    # 汇总仅保留包装数量，金额归空
+    masked = [{'currency': '', 'pack_qty': s['pack_qty'], 'amount': ''}
               for s in summary]
     return rows, masked
 
 
 def _currency_summary(rows):
-    """按币种汇总：返回 [{currency, work_qty, amount}, ...]。
+    """按币种汇总：返回 [{currency, pack_qty, amount}, ...]。
 
-    口径与明细一致：作业数量合计 + 结算金额合计（金额 = Σ 单价×数量）。
+    口径与明细一致：包装数量合计 + 结算金额合计
+    （结算 = 包装数量 × 最终单价，仅统计已包装的 LOT）。
     """
     buckets = {}
     for r in rows:
-        if r['amount'] == '':
-            continue  # 无有效入库金额，不计入汇总
+        pack_qty = int(r.get('pack_qty') or 0)
+        # 未包装且无金额的行不计入汇总
+        if pack_qty <= 0 and r['amount'] == '':
+            continue
         cur = r['currency'] or 'CNY'
-        b = buckets.setdefault(cur, {'currency': cur, 'work_qty': 0, 'amount': 0.0})
-        b['work_qty'] += r['work_qty']
-        b['amount'] += r['amount']
+        b = buckets.setdefault(cur, {'currency': cur, 'pack_qty': 0, 'amount': 0.0})
+        b['pack_qty'] += pack_qty
+        if r['amount'] != '':
+            b['amount'] += r['amount']
     result = list(buckets.values())
     for b in result:
         b['amount'] = round(b['amount'], 2)
@@ -457,12 +563,15 @@ def settlement_options():
     from app_factory import db
     from models.production_inbound import ProductionInbound
     from models.plan_login import PlanLogin
+    from models.quality_check import QualityCheck
 
-    # 作业者：生产入库去重
-    op_rows = (db.session.query(ProductionInbound.operator)
-               .filter(ProductionInbound.operator.isnot(None),
-                       ProductionInbound.operator != '')
-               .distinct().order_by(ProductionInbound.operator.asc()).all())
+    # 作业者：生产入库 + 品质检查(包装) 合并去重（包装作业者可能只出现在品质检查中）
+    op_set = set()
+    for Model in (ProductionInbound, QualityCheck):
+        rows = (db.session.query(Model.operator)
+                .filter(Model.operator.isnot(None), Model.operator != '')
+                .distinct().all())
+        op_set.update(r[0] for r in rows)
     # 客户：计划登录去重
     cust_rows = (db.session.query(PlanLogin.customer)
                  .filter(PlanLogin.customer.isnot(None),
@@ -471,17 +580,18 @@ def settlement_options():
 
     return jsonify({
         'success': True,
-        'operators': [r[0] for r in op_rows],
+        'operators': sorted(op_set),
         'customers': [r[0] for r in cust_rows],
     })
 
 
-# 结算清单导出的中文表头
+# 结算清单导出的中文表头（与页面 13 列一致）
 _EXPORT_HEADERS = [
-    ('pno', '品番'), ('lot_no', 'LOT NO'), ('operator', '作业者'), ('customer', '客户'),
-    ('plan_qty', '计划数量'), ('work_qty', '作业数量'), ('pack_qty', '包装数量'),
-    ('price_text', '单价'), ('currency', '币种'), ('amount', '结算金额'),
+    ('pno', '品番'), ('lot_no', 'LOT'), ('lot_qty', 'LOT数量'), ('plan_qty', '计划数量'),
+    ('operator', '作业者'), ('work_qty', '生产数量'), ('pack_qty', '包装数量'),
     ('pack_time', '包装时间'),
+    ('price', '单价'), ('multiplier', '单价倍数'), ('final_price', '最终单价'),
+    ('amount', '结算'), ('remark', '备注'),
 ]
 
 
@@ -510,19 +620,19 @@ def settlement_export():
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([label for _k, label in _EXPORT_HEADERS])
-    # 无「查看单价/金额」权限时，导出同样脱敏（仅保留数量）
+    # 先按原始数据汇总，再与明细一起脱敏，避免脱敏后币种丢失导致汇总错乱
+    summary = _currency_summary(rows)
     if not _has_perm(user, PERM_UNMASK):
-        rows, _masked_summary = _mask_settlement(rows, _currency_summary(rows))
+        rows, summary = _mask_settlement(rows, summary)
     for r in rows:
         writer.writerow(['' if r.get(k) is None else r.get(k) for k, _label in _EXPORT_HEADERS])
 
     # 按币种汇总：追加空行 + 汇总区，便于财务核对
-    summary = _currency_summary(rows)
     if summary:
         writer.writerow([])
-        writer.writerow(['币种', '作业数量合计', '结算金额合计'])
+        writer.writerow(['币种', '包装数量合计', '结算金额合计'])
         for b in summary:
-            writer.writerow([b['currency'], b['work_qty'], b['amount']])
+            writer.writerow([b['currency'], b['pack_qty'], b['amount']])
 
     # UTF-8 BOM 保证 Excel 正确识别中文
     content = '\ufeff' + buf.getvalue()

@@ -14,6 +14,7 @@ class QualityCheck(db.Model):
         Index('idx_quality_check_date', 'check_date'),
         Index('idx_quality_check_pno', 'pno'),
         Index('idx_quality_check_lot_no', 'lot_no'),
+        Index('idx_quality_check_operator', 'operator'),
         Index('idx_quality_check_result', 'result'),
     )
 
@@ -30,6 +31,7 @@ class QualityCheck(db.Model):
     ng_qty = db.Column(db.Integer, default=0, nullable=False)         # 不合格数量
     result = db.Column(db.String(20), default='pending', nullable=False)  # 判定：pending/ok/ng
     checker = db.Column(db.String(50), nullable=True)                 # 检查员
+    operator = db.Column(db.String(50), nullable=True)                # 作业者（包装归属：同一LOT多人作业时选择）
     remark = db.Column(db.String(500), nullable=True)                 # 备注
 
     created_at = db.Column(db.DateTime, default=get_utc8_time)
@@ -50,6 +52,9 @@ class QualityCheck(db.Model):
             'id': self.id,
             'check_date': self.check_date.strftime('%Y-%m-%d') if self.check_date else '',
             'check_at': format_utc8_time(self.check_at) if self.check_at else '',
+            # 包装日期（页面/导出展示用）：优先精确时间 check_at，缺失时回退日期 check_date
+            'pack_date': format_utc8_time(self.check_at) if self.check_at else (
+                self.check_date.strftime('%Y-%m-%d') if self.check_date else ''),
             'lot_no': self.lot_no or '',
             'pno': self.pno or '',
             'vehicle_type': self.vehicle_type or '',
@@ -58,6 +63,7 @@ class QualityCheck(db.Model):
             'ng_qty': self.ng_qty or 0,
             'result': self.result or 'pending',
             'checker': self.checker or '',
+            'operator': self.operator or '',
             'remark': self.remark or '',
             'created_at': format_utc8_time(self.created_at) if self.created_at else None,
             'updated_at': format_utc8_time(self.updated_at) if self.updated_at else None,

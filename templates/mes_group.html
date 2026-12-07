@@ -91,20 +91,22 @@
                                 <thead class="table-light">
                                     <tr>
                                         <th>品番</th>
-                                        <th>LOT NO</th>
-                                        <th>作业者</th>
-                                        <th>客户</th>
+                                        <th>LOT</th>
+                                        <th class="text-end">LOT数量</th>
                                         <th class="text-end">计划数量</th>
-                                        <th class="text-end">作业数量</th>
+                                        <th>作业者</th>
+                                        <th class="text-end">生产数量</th>
                                         <th class="text-end">包装数量</th>
+                                        <th class="text-nowrap">包装时间</th>
                                         <th class="text-end">单价</th>
-                                        <th>币种</th>
-                                        <th class="text-end">结算金额</th>
-                                        <th>包装时间</th>
+                                        <th class="text-end">单价倍数</th>
+                                        <th class="text-end">最终单价</th>
+                                        <th class="text-end">结算</th>
+                                        <th>备注</th>
                                     </tr>
                                 </thead>
                                 <tbody id="settle-tbody">
-                                    <tr><td colspan="11" class="text-center text-muted py-4">加载中…</td></tr>
+                                    <tr><td colspan="13" class="text-center text-muted py-4">加载中…</td></tr>
                                 </tbody>
                                 <tfoot class="table-light" id="settle-tfoot"></tfoot>
                             </table>
@@ -116,7 +118,7 @@
 
                         <!-- 按币种汇总 -->
                         <div class="mt-3">
-                            <h6 class="text-muted">按币种汇总（结算金额 = 生产入库单价 × 作业数量）</h6>
+                            <h6 class="text-muted">按币种汇总（结算 = 包装数量 × 最终单价，仅统计已包装的 LOT）</h6>
                             <div id="summary-box" class="d-flex flex-wrap gap-2"></div>
                         </div>
                     </div>
@@ -168,15 +170,9 @@
             return '<span class="text-muted" title="无查看权限，已脱敏">****</span>';
         }
 
-        // 单价列渲染：多单价时显示区间并加提示图标，避免与结算金额对不上造成误解
-        function renderPrice(r) {
-            if (!r.price_text) return '-';
-            const t = esc(r.price_text);
-            if (r.multi_price) {
-                return `<span class="text-warning" title="该 LOT 存在多个单价，此处为区间，结算金额按每条单价×数量精确累加">`
-                     + `<i class="fa fa-exclamation-triangle"></i> ${t}</span>`;
-            }
-            return t;
+        // 单价/倍数/最终单价列渲染：空值显示 '-'
+        function renderMoney(v) {
+            return (v === '' || v === null || v === undefined) ? '-' : fmtNum(v);
         }
 
         function buildQs() {
@@ -229,43 +225,49 @@
                     document.getElementById('page-info').textContent = `共 ${res.total || 0} 条`;
                 })
                 .catch(() => {
-                    tbody.innerHTML = '<tr><td colspan="11" class="text-center text-danger py-4">加载失败</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="13" class="text-center text-danger py-4">加载失败</td></tr>';
                 });
         }
 
         function renderRows(items) {
             if (!items.length) {
-                tbody.innerHTML = '<tr><td colspan="11" class="text-center text-muted py-4">暂无数据</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="13" class="text-center text-muted py-4">暂无数据</td></tr>';
                 tfoot.innerHTML = '';
                 return;
             }
             tbody.innerHTML = items.map(r => `<tr>
                 <td>${esc(r.pno)}</td>
                 <td>${esc(r.lot_no)}</td>
-                <td>${r.operator ? esc(r.operator) : '<span class="text-muted">-</span>'}</td>
-                <td>${esc(r.customer)}</td>
+                <td class="text-end">${fmtNum(r.lot_qty)}</td>
                 <td class="text-end">${fmtNum(r.plan_qty)}</td>
+                <td>${r.operator ? esc(r.operator) : '<span class="text-muted">-</span>'}</td>
                 <td class="text-end">${fmtNum(r.work_qty)}</td>
                 <td class="text-end">${fmtNum(r.pack_qty)}</td>
-                <td class="text-end">${CAN_UNMASK ? renderPrice(r) : maskCell()}</td>
-                <td>${CAN_UNMASK ? esc(r.currency) : maskCell()}</td>
+                <td class="text-nowrap">${r.pack_time ? esc(r.pack_time) : '-'}</td>
+                <td class="text-end">${CAN_UNMASK ? renderMoney(r.price) : maskCell()}</td>
+                <td class="text-end">${CAN_UNMASK ? renderMoney(r.multiplier) : maskCell()}</td>
+                <td class="text-end">${CAN_UNMASK ? renderMoney(r.final_price) : maskCell()}</td>
                 <td class="text-end fw-bold">${CAN_UNMASK ? fmtAmt(r.amount) : maskCell()}</td>
-                <td class="text-nowrap small">${esc(r.pack_time) || '-'}</td>
+                <td class="small">${esc(r.remark)}</td>
             </tr>`).join('');
 
             // 明细合计（仅数量列；金额因多币种不合并）
             const sum = items.reduce((acc, r) => {
+                acc.lot += Number(r.lot_qty) || 0;
                 acc.plan += Number(r.plan_qty) || 0;
                 acc.work += Number(r.work_qty) || 0;
                 acc.pack += Number(r.pack_qty) || 0;
                 return acc;
-            }, {plan: 0, work: 0, pack: 0});
+            }, {lot: 0, plan: 0, work: 0, pack: 0});
             tfoot.innerHTML = `<tr>
-                <td colspan="4" class="text-end fw-bold">合计</td>
+                <td colspan="2" class="text-end fw-bold">合计</td>
+                <td class="text-end fw-bold">${fmtNum(sum.lot)}</td>
                 <td class="text-end fw-bold">${fmtNum(sum.plan)}</td>
+                <td></td>
                 <td class="text-end fw-bold">${fmtNum(sum.work)}</td>
                 <td class="text-end fw-bold">${fmtNum(sum.pack)}</td>
-                <td colspan="4"></td>
+                <td></td>
+                <td colspan="5"></td>
             </tr>`;
         }
 
@@ -281,8 +283,8 @@
                     <div class="card-body py-2 px-3">
                         <div class="text-muted small">币种 ${CAN_UNMASK ? esc(s.currency) : '****'}</div>
                         <div class="d-flex justify-content-between">
-                            <span class="small">作业数量</span>
-                            <span class="fw-bold">${fmtNum(s.work_qty)}</span>
+                            <span class="small">包装数量</span>
+                            <span class="fw-bold">${fmtNum(s.pack_qty)}</span>
                         </div>
                         <div class="d-flex justify-content-between">
                             <span class="small">结算金额</span>

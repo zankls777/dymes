@@ -279,6 +279,8 @@ PERMISSION_CATALOG = [
     _p('can_mes_plan_edit', '编辑计划', 'mes_plan', 'action', 30),
     _p('can_mes_plan_delete', '删除计划', 'mes_plan', 'action', 40),
     _p('can_mes_plan_download', '导出计划', 'mes_plan', 'action', 50),
+    _p('can_mes_plan_multi', '同LOT多次计划登录', 'mes_plan', 'action', 60,
+       '默认同一 LOT 只允许登录一次计划；开启后允许重复登录'),
 
     # ---------- 生产入库 ----------
     _p('can_mes_production', '生产入库页面访问', 'mes_production', 'page', 10),

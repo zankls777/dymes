@@ -116,25 +116,26 @@ PAGES = {
         'date_field': 'check_date',
         # 包装时间（时间戳）：结算清单按此列做包装时间区间筛选
         'datetime_fields': ['check_at'],
-        'keyword_fields': ['lot_no', 'pno', 'vehicle_type', 'checker', 'remark'],
-        'int_fields': ['check_qty', 'ok_qty', 'ng_qty'],
+        'keyword_fields': ['lot_no', 'pno', 'vehicle_type', 'checker', 'operator', 'remark'],
+        'int_fields': ['check_qty'],
         'float_fields': [],
-        'str_fields': ['lot_no', 'pno', 'vehicle_type', 'result', 'checker', 'remark'],
+        'str_fields': ['lot_no', 'pno', 'vehicle_type', 'checker', 'operator', 'remark'],
         # Excel 导入：必填 品番 / LOT / 检查数量
         'upload_map': {
             '品番': 'pno', 'LOT': 'lot_no', 'LOT NO': 'lot_no', 'LOTNO': 'lot_no',
             '检查数量': 'check_qty', '包装数量': 'check_qty',
-            '合格数量': 'ok_qty', '不合格数量': 'ng_qty',
-            '检查日期': 'check_date', '包装时间': 'check_at', '车种': 'vehicle_type',
-            '检查员': 'checker', '判定结果': 'result', '备注': 'remark',
+            # 包装日期为唯一日期列；兼容历史模板的「检查日期」「包装时间」两列
+            '包装日期': 'check_at', '检查日期': 'check_at', '包装时间': 'check_at',
+            '车种': 'vehicle_type',
+            '检查员': 'checker', '作业者': 'operator', '备注': 'remark',
         },
         'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'check_qty': '检查数量'},
-        # 导出：在默认数量列后补充包装时间，方便财务核对包装时段
+        # 导出：检查日期与包装时间合并为一列「包装日期」
         'export_headers': [
-            ('check_date', '检查日期'), ('check_at', '包装时间'),
+            ('pack_date', '包装日期'),
             ('pno', '品番'), ('vehicle_type', '车种'), ('lot_no', 'LOT NO'),
-            ('check_qty', '检查数量'), ('ok_qty', '合格数量'), ('ng_qty', '不合格数量'),
-            ('checker', '检查员'), ('result', '判定结果'),
+            ('check_qty', '检查数量'),
+            ('checker', '检查员'), ('operator', '作业者'),
             ('remark', '备注'), ('created_by_name', '操作人'), ('created_at', '创建时间'),
             ('updated_at', '更新时间'),
         ],
@@ -168,6 +169,10 @@ def _perm_codes(key):
 
 # 生产入库：查看单价权限（未授权则服务端脱敏，前端不可见）
 PERM_PRODUCTION_UNMASK = 'can_mes_production_unmask'
+# 计划登录：同 LOT 多次登录权限（默认同一 LOT 只允许登录一次）
+PERM_PLAN_MULTI = 'can_mes_plan_multi'
+# 计划登录缺失统一提示：生产入库/品质检查必须等待计划登录后再继续
+_PLAN_MISSING_MSG = 'LOT「{lot_no}」尚未登录计划，请联系生管登录计划后再继续'
 
 
 # --------------------------------------------------------------------------
@@ -367,11 +372,19 @@ def _apply_payload(record, cfg, data):
         setattr(record, cfg['date_field'], _to_date(data.get(cfg['date_field'])))
     # 包装时间等时间戳字段：兼容 'YYYY-MM-DD HH:MM:SS' / 'YYYY-MM-DDTHH:MM'
     for f in cfg.get('datetime_fields') or []:
-        dt = _to_datetime(data.get(f))
-        # 品质检查的包装时间：前端留空时默认记录当前时间，避免结算清单缺时间
-        if dt is None and f == 'check_at':
-            dt = datetime.now()
-        setattr(record, f, dt)
+        setattr(record, f, _to_datetime(data.get(f)))
+    # 品质检查(包装)：包装完成即视为合格——合格数量=检查数量、不合格为 0、判定固定 ok
+    # 合格/不合格/判定已从录入界面移除，由服务端统一写入，避免默认值留下 pending
+    if cfg is PAGES.get('quality'):
+        # 包装日期已合并：以包装时间(check_at)为唯一入口，
+        # 留空时回退历史「检查日期」，仍为空则记当前时间；
+        # check_date 仅用于按天筛选，必须与 check_at 保持同一天。
+        if record.check_at is None:
+            record.check_at = _to_datetime(data.get('check_date')) or datetime.now()
+        record.check_date = record.check_at.date()
+        record.ok_qty = record.check_qty or 0
+        record.ng_qty = 0
+        record.result = 'ok'
 
 
 def _apply_prod_unit_price(record, cfg, data):
@@ -433,10 +446,20 @@ def _make_create_view(key):
         msg = _validate_payload(cfg, data)
         if msg:
             return jsonify({'success': False, 'message': msg}), 400
-        if cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
+        if cfg is PAGES.get('quality'):
+            # 包装日期已合并：check_at / check_date 任一可解析即可
+            if not (_to_datetime(data.get('check_at')) or _to_datetime(data.get('check_date'))):
+                return jsonify({'success': False, 'message': '包装日期格式不正确'}), 400
+        elif cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
             return jsonify({'success': False, 'message': '日期格式不正确'}), 400
 
-        # 生产入库：入库数量不得超过计划登录数量（未登录计划则按入荷数量）
+        # 计划登录：同一 LOT 默认只允许登录一次（需多次登录须开启权限）
+        if cfg is PAGES.get('plan'):
+            msg = _plan_lot_duplicate_error(user, data.get('lot_no'))
+            if msg:
+                return jsonify({'success': False, 'message': msg}), 400
+
+        # 生产入库：入库数量不得超过计划登录数量（未登录计划直接阻断）
         err = _check_prod_inbound_qty(None, cfg, data)
         if err:
             return err
@@ -490,8 +513,18 @@ def _make_update_view(key):
         msg = _validate_payload(cfg, data)
         if msg:
             return jsonify({'success': False, 'message': msg}), 400
-        if cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
+        if cfg is PAGES.get('quality'):
+            # 包装日期已合并：check_at / check_date 任一可解析即可
+            if not (_to_datetime(data.get('check_at')) or _to_datetime(data.get('check_date'))):
+                return jsonify({'success': False, 'message': '包装日期格式不正确'}), 400
+        elif cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
             return jsonify({'success': False, 'message': '日期格式不正确'}), 400
+
+        # 计划登录：同一 LOT 默认只允许登录一次（编辑时排除自身）
+        if cfg is PAGES.get('plan'):
+            msg = _plan_lot_duplicate_error(user, data.get('lot_no'), exclude_id=record_id)
+            if msg:
+                return jsonify({'success': False, 'message': msg}), 400
 
         # 生产入库：入库数量校验（编辑时排除本记录自身已占用量）
         err = _check_prod_inbound_qty(record, cfg, data, exclude_id=record_id)
@@ -699,9 +732,9 @@ def _make_template_view(key):
         samples = {
             'pno': 'EXAMPLE-001', 'lot_no': 'LOT-EXAMPLE-001',
             'plan_qty': 100, 'inbound_qty': 100, 'check_qty': 100,
-            'ok_qty': 100, 'ng_qty': 0, 'unit_price': 9.5,
+            'unit_price': 9.5,
             'currency': 'CNY', 'customer': '示例客户', 'vehicle_type': '示例车种',
-            'operator': '示例作业者', 'checker': '示例检查员', 'result': '合格',
+            'operator': '示例作业者', 'checker': '示例检查员',
             'remark': '示例行，请删除',
             'plan_date': datetime.now().strftime('%Y-%m-%d'),
             'inbound_date': datetime.now().strftime('%Y-%m-%d'),
@@ -750,22 +783,19 @@ _TEMPLATE_NOTES = {
     'pno': '品番，系统内用于关联单价、计划等数据',
     'lot_no': 'LOT NO，建议与扫码/LOT 登录保持一致',
     'plan_qty': '计划数量，整数',
-    'inbound_qty': '入库数量，整数，不得超过计划/入荷数量',
-    'check_qty': '检查（包装）数量，整数，不得超过计划数量',
-    'ok_qty': '合格数量，整数',
-    'ng_qty': '不合格数量，整数',
+    'inbound_qty': '入库数量，整数，不得超过计划登录数量',
+    'check_qty': '包装数量，整数，不得超过计划登录数量',
     'unit_price': '单价，数字；生产入库单价由系统自动计算，无需填写',
     'currency': '币种，如 CNY / JPY / USD，缺省 CNY',
     'customer': '客户名称，需与客户主数据一致',
     'vehicle_type': '车种',
     'operator': '作业者姓名',
     'checker': '检查员姓名',
-    'result': '判定结果，如 合格/不合格',
     'remark': '备注',
     'plan_date': '计划日期，格式 YYYY-MM-DD',
     'inbound_date': '入库日期，格式 YYYY-MM-DD，缺省今天',
     'check_date': '检查日期，格式 YYYY-MM-DD，缺省今天',
-    'check_at': '包装时间，格式 YYYY-MM-DD HH:MM:SS，缺省取当前时间',
+    'check_at': '包装日期，格式 YYYY-MM-DD HH:MM:SS，缺省取当前时间',
     'effective_date': '生效日期，格式 YYYY-MM-DD，缺省今天',
 }
 
@@ -823,6 +853,8 @@ def _import_rows(user, cfg, rows, field_to_header, required):
     # 同一批次内按 LOT 累加已导入数量：commit 前 SUM 查询看不到未提交行，
     # 需自行累计，避免同文件多行合计超量却逐行校验通过。
     batch_lot_qty = {}
+    # 计划登录：同批次已出现的 LOT，用于同文件重复登录去重
+    batch_plan_lots = set()
     can_unmask = _has_perm(user, PERM_PRODUCTION_UNMASK)
 
     for row_no, cells in rows:
@@ -834,20 +866,27 @@ def _import_rows(user, cfg, rows, field_to_header, required):
             errors.append({'row': row_no, 'message': f'缺少必填：{"、".join(blanks)}'})
             continue
 
-        # 品质检查：包装(检查)数量不得超过计划登录数量（Excel 导入同样校验）
+        # 品质检查：包装数量不得超过计划登录数量（扣除本批次已导入部分）；
+        # 该 LOT 未登录计划时整行报错，等待生管登录计划后再导入
         if cfg is PAGES.get('quality'):
-            limit, source = _quality_qty_limit(data.get('lot_no'))
-            if limit is not None:
-                try:
-                    row_qty = int(float(data.get('check_qty') or 0))
-                except (TypeError, ValueError):
-                    row_qty = 0
-                if row_qty > limit:
-                    errors.append({'row': row_no,
-                                   'message': f'包装数量（{row_qty}）超出「{source}」可包装上限（{limit}）'})
-                    continue
+            lot_no = (data.get('lot_no') or '').strip()
+            try:
+                row_qty = int(float(data.get('check_qty') or 0))
+            except (TypeError, ValueError):
+                row_qty = 0
+            limit, source = _quality_qty_limit(lot_no)
+            if limit is None:
+                errors.append({'row': row_no,
+                               'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
+                continue
+            remain = max(limit - batch_lot_qty.get(lot_no, 0), 0)
+            if row_qty > remain:
+                errors.append({'row': row_no,
+                               'message': f'包装数量（{row_qty}）超出「{source}」可包装上限（{remain}）'})
+                continue
 
-        # 生产入库：入库数量不得超过计划/入荷数量（扣除本批次已占用部分）
+        # 生产入库：入库数量不得超过计划登录数量（扣除本批次已占用部分）；
+        # 该 LOT 未登录计划时整行报错，等待生管登录计划后再导入
         if cfg is PAGES.get('production'):
             lot_no = (data.get('lot_no') or '').strip()
             try:
@@ -855,11 +894,24 @@ def _import_rows(user, cfg, rows, field_to_header, required):
             except (TypeError, ValueError):
                 row_qty = 0
             limit, source = _prod_inbound_qty_limit(lot_no)
-            if limit is not None and row_qty > max(limit - batch_lot_qty.get(lot_no, 0), 0):
-                remain = max(limit - batch_lot_qty.get(lot_no, 0), 0)
+            if limit is None:
+                errors.append({'row': row_no,
+                               'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
+                continue
+            remain = max(limit - batch_lot_qty.get(lot_no, 0), 0)
+            if row_qty > remain:
                 errors.append({'row': row_no,
                                'message': f'入库数量（{row_qty}）超出「{source}」可入库上限（{remain}）'})
                 continue
+
+        # 计划登录：同一 LOT 默认只允许登录一次（DB 已有或本批次重复）
+        if cfg is PAGES.get('plan'):
+            lot_no = (data.get('lot_no') or '').strip()
+            msg = _plan_lot_duplicate_error(user, lot_no, batch_lots=batch_plan_lots)
+            if msg:
+                errors.append({'row': row_no, 'message': msg})
+                continue
+            batch_plan_lots.add(lot_no)
 
         try:
             record = Model()
@@ -877,6 +929,11 @@ def _import_rows(user, cfg, rows, field_to_header, required):
                 lot_no = (data.get('lot_no') or '').strip()
                 batch_lot_qty[lot_no] = batch_lot_qty.get(lot_no, 0) + max(
                     int(float(data.get('inbound_qty') or 0) or 0), 0)
+            # 品质检查：累计本批次同 LOT 已导入包装数量，避免同文件多行合计超量
+            if cfg is PAGES.get('quality'):
+                lot_no = (data.get('lot_no') or '').strip()
+                batch_lot_qty[lot_no] = batch_lot_qty.get(lot_no, 0) + max(
+                    int(float(data.get('check_qty') or 0) or 0), 0)
             db.session.add(record)
             success.append(record)
         except Exception as exc:  # 单行失败不影响其它行
@@ -928,9 +985,9 @@ def _default_headers(cfg):
 
 _CN_LABELS = {
     'plan_qty': '计划数量', 'inbound_qty': '入库数量',
-    'check_qty': '检查数量', 'ok_qty': '合格数量', 'ng_qty': '不合格数量',
+    'check_qty': '检查数量',
     'unit_price': '单价', 'currency': '币种', 'customer': '客户',
-    'checker': '检查员', 'result': '判定结果',
+    'checker': '检查员',
 }
 
 
@@ -941,11 +998,12 @@ def db_or(*conditions):
 
 
 # --------------------------------------------------------------------------
-# LOT 反查：按 LOT NO 从 lot_login_info 带出品番/车种/数量
-# 计划登录、生产入库共用
+# LOT 反查：
+#   - 计划登录页：从 lot_login_info（LOT 登录）带出品番/车种/数量
+#   - 生产入库/品质检查：从 plan_login（计划登录）带出，无计划即阻断
 # --------------------------------------------------------------------------
 def _query_lot_info(lot_no):
-    """按 LOT NO 查询登录资料，返回 dict 或 None。"""
+    """按 LOT NO 查询 LOT 登录资料，返回 dict 或 None（计划登录页专用）。"""
     from models.lot_login_info import LotLoginInfo
     li = LotLoginInfo.query.filter_by(lot_no=lot_no).first()
     if not li:
@@ -960,49 +1018,74 @@ def _query_lot_info(lot_no):
     }
 
 
+def _query_plan_lot_info(lot_no):
+    """按 LOT NO 查询计划登录资料（生产入库/品质检查反查用）。
+
+    同 LOT 多笔计划时数量按合计返回；无计划记录返回 None，
+    由调用方阻断并提示「联系生管登录计划」。
+    """
+    from models.plan_login import PlanLogin
+
+    rows = (PlanLogin.query.filter_by(lot_no=lot_no)
+            .order_by(PlanLogin.id.asc()).all())
+    if not rows:
+        return None
+
+    first = rows[0]
+    plan_qty = sum(int(r.plan_qty or 0) for r in rows)
+    return {
+        'lot_no': first.lot_no or '',
+        'pno': first.pno or '',
+        'vehicle_type': first.vehicle_type or '',
+        'item_name': first.part_name or '',
+        'qty': plan_qty,          # 兼容前端既有字段：数量即计划合计
+        'plan_qty': plan_qty,
+        'customer': first.customer or '',
+        'plan_count': len(rows),
+    }
+
+
 def _prod_inbound_qty_limit(lot_no, exclude_id=None):
     """生产入库数量上限校验。
 
-    口径：优先取「计划登录」的计划数量；该 LOT 未登录计划时，回退取
-    「LOT 登录页面」的入荷数量（lot_login_info.quantity）。
+    口径：仅取「计划登录」该 LOT 的计划数量（同 LOT 多笔按合计），
+    不再回退 LOT 登录的入荷数量；未登录计划时不提供上限，
+    由调用方阻断并提示联系生管登录计划。
 
-    返回 (上限, 上限来源说明) 或 (None, '') 表示查不到、不限制。
+    返回 (剩余可入库上限, 上限来源说明) 或 (None, '') 表示未登录计划。
     exclude_id：编辑场景下排除当前记录本身已占用的入库数量，避免误判超量。
     """
     from app_factory import db
+    from models.plan_login import PlanLogin
+    from models.production_inbound import ProductionInbound
 
     lot_no = (lot_no or '').strip()
     if not lot_no:
         return None, ''
 
-    limit, source = None, ''
-    # 1) 优先计划登录数量
-    from models.plan_login import PlanLogin
-    plan = PlanLogin.query.filter_by(lot_no=lot_no).first()
-    if plan is not None and plan.plan_qty is not None:
-        limit, source = int(plan.plan_qty or 0), '计划登录数量'
-    else:
-        # 2) 未登录计划时，读取 LOT 登录页面的入荷数量
-        from models.lot_login_info import LotLoginInfo
-        li = LotLoginInfo.query.filter_by(lot_no=lot_no).first()
-        if li is not None and li.quantity is not None:
-            limit, source = int(li.quantity or 0), '入荷数量'
+    # 查询前禁用自动 flush：Excel 导入同批次已 add 未提交的行由调用方
+    # 用 batch_lot_qty 单独累计，若此处自动 flush 会重复扣减导致上限被低估
+    with db.session.no_autoflush:
+        plan_total = db.session.query(
+            db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
+        ).filter(PlanLogin.lot_no == lot_no).scalar()
+        limit = int(plan_total or 0)
+        if limit <= 0:
+            return None, ''
 
-    if limit is None:
-        return None, ''
-
-    # 该 LOT 已入库总量（编辑时排除当前记录），防止多笔累计超量
-    from models.production_inbound import ProductionInbound
-    used_q = db.session.query(db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0)).filter(
-        ProductionInbound.lot_no == lot_no)
-    if exclude_id is not None:
-        used_q = used_q.filter(ProductionInbound.id != exclude_id)
-    used = int(used_q.scalar() or 0)
-    return max(limit - used, 0), source
+        # 该 LOT 已入库总量（编辑时排除当前记录），防止多笔累计超量
+        used_q = db.session.query(
+            db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0)
+        ).filter(ProductionInbound.lot_no == lot_no)
+        if exclude_id is not None:
+            used_q = used_q.filter(ProductionInbound.id != exclude_id)
+        used = int(used_q.scalar() or 0)
+    return max(limit - used, 0), '计划登录数量'
 
 
 def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
-    """生产入库保存前校验：入库数量不得超过计划登录数量（未登录计划则按入荷数量）。
+    """生产入库保存前校验：入库数量不得超过计划登录数量；
+    未登录计划时阻断保存并提示联系生管登录计划。
 
     校验不通过时返回 jsonify 响应，通过返回 None。
     """
@@ -1016,8 +1099,9 @@ def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
 
     limit, source = _prod_inbound_qty_limit(lot_no, exclude_id)
     if limit is None:
-        # LOT 未登录计划、也无入荷记录：无依据，不限制
-        return None
+        # 该 LOT 未登录计划：阻断，必须等待生管登录计划后再继续
+        return jsonify({'success': False,
+                        'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)}), 400
     if qty > limit:
         return jsonify({'success': False, 'message': f'入库数量（{qty}）超出「{source}」可入库上限（{limit}）。'}), 400
     return None
@@ -1026,11 +1110,13 @@ def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
 def _quality_qty_limit(lot_no, exclude_id=None):
     """品质检查(包装)数量上限。
 
-    口径：取「计划登录」该 LOT 的计划数量作为上限；同一 LOT 可能存在多笔
-    计划记录时按合计处理。未登录计划的 LOT 不做限制。
+    口径：仅取「计划登录」该 LOT 的计划数量（同 LOT 多笔计划按合计），
+    不再回退 LOT 登录的入荷数量；未登录计划时不提供上限，
+    由调用方阻断并提示联系生管登录计划。
+    已包装数量按 LOT 汇总（不区分作业者），保证同一 LOT 多人作业合计不超上限。
 
     exclude_id：编辑场景下排除当前记录自身已占用的检查数量，避免误判超量。
-    返回 (上限, 上限来源说明) 或 (None, '') 表示查不到、不限制。
+    返回 (剩余可包装上限, 上限来源说明) 或 (None, '') 表示未登录计划。
     """
     from app_factory import db
 
@@ -1038,28 +1124,33 @@ def _quality_qty_limit(lot_no, exclude_id=None):
     if not lot_no:
         return None, ''
 
-    # 计划登录数量（同 LOT 多笔计划按合计，与结算口径一致）
+    # 查询前禁用自动 flush：Excel 导入同批次已 add 未提交的行由调用方
+    # 用 batch_lot_qty 单独累计，若此处自动 flush 会重复扣减导致上限被低估
     from models.plan_login import PlanLogin
-    plan_total = db.session.query(
-        db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
-    ).filter(PlanLogin.lot_no == lot_no).scalar()
-    limit = int(plan_total or 0)
-    if limit <= 0:
-        return None, ''
-
-    # 该 LOT 已登记的包装数量（编辑时排除当前记录），防止多笔累计超量
     from models.quality_check import QualityCheck
-    used_q = db.session.query(
-        db.func.coalesce(db.func.sum(QualityCheck.check_qty), 0)
-    ).filter(QualityCheck.lot_no == lot_no)
-    if exclude_id is not None:
-        used_q = used_q.filter(QualityCheck.id != exclude_id)
-    used = int(used_q.scalar() or 0)
+    with db.session.no_autoflush:
+        # 计划登录数量（同 LOT 多笔计划按合计，与结算口径一致）
+        plan_total = db.session.query(
+            db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
+        ).filter(PlanLogin.lot_no == lot_no).scalar()
+        limit = int(plan_total or 0)
+        if limit <= 0:
+            return None, ''
+
+        # 该 LOT 已登记的包装数量（编辑时排除当前记录），防止多笔/多人累计超量
+        used_q = db.session.query(
+            db.func.coalesce(db.func.sum(QualityCheck.check_qty), 0)
+        ).filter(QualityCheck.lot_no == lot_no)
+        if exclude_id is not None:
+            used_q = used_q.filter(QualityCheck.id != exclude_id)
+        used = int(used_q.scalar() or 0)
     return max(limit - used, 0), '计划登录数量'
 
 
 def _check_quality_qty(record, cfg, data, exclude_id=None):
-    """品质检查(包装)保存前校验：检查(包装)数量不得超过计划登录数量。
+    """品质检查(包装)保存前校验：包装数量不得超过计划登录数量；
+    未登录计划时阻断保存并提示联系生管登录计划，
+    同一 LOT 多人作业按合计控制。
 
     校验不通过时返回 jsonify 响应，通过返回 None。
     """
@@ -1073,11 +1164,37 @@ def _check_quality_qty(record, cfg, data, exclude_id=None):
 
     limit, source = _quality_qty_limit(lot_no, exclude_id)
     if limit is None:
-        # 该 LOT 未登录计划：无依据，不限制
-        return None
+        # 该 LOT 未登录计划：阻断，必须等待生管登录计划后再继续
+        return jsonify({'success': False,
+                        'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)}), 400
     if qty > limit:
         return jsonify({'success': False,
                         'message': f'包装数量（{qty}）超出「{source}」可包装上限（{limit}）。'}), 400
+    return None
+
+
+def _plan_lot_duplicate_error(user, lot_no, exclude_id=None, batch_lots=None):
+    """计划登录唯一性校验：同一 LOT 默认只允许登录一次。
+
+    具备「同LOT多次计划登录」权限时直接放行；batch_lots 为 Excel 导入
+    同批次已出现的 LOT 集合（commit 前查询看不到未提交行，需单独去重）。
+    返回错误文案，允许登录返回 None。
+    """
+    lot_no = (lot_no or '').strip()
+    if not lot_no or _has_perm(user, PERM_PLAN_MULTI):
+        return None
+    if batch_lots is not None and lot_no in batch_lots:
+        return (f'该 LOT「{lot_no}」在本批次中重复登录，'
+                '如需多次登录请开启「同LOT多次计划登录」权限')
+    from app_factory import db
+    from models.plan_login import PlanLogin
+    with db.session.no_autoflush:
+        q = db.session.query(PlanLogin.id).filter(PlanLogin.lot_no == lot_no)
+        if exclude_id is not None:
+            q = q.filter(PlanLogin.id != exclude_id)
+        if q.first() is not None:
+            return (f'该 LOT「{lot_no}」已登录计划，'
+                    '如需多次登录请开启「同LOT多次计划登录」权限')
     return None
 
 
@@ -1204,7 +1321,12 @@ def _match_price_multiplier(operator, on_date, pno=None):
 
 
 def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
-                          with_price_check=False):
+                          with_price_check=False, from_plan=False):
+    """LOT 反查视图工厂。
+
+    from_plan=False：计划登录页用，数据源为 lot_login_info（LOT 登录）；
+    from_plan=True：生产入库用，数据源为 plan_login，无计划即阻断并提示联系生管。
+    """
     def view():
         user, err = _require_perm(perm_code)
         if err:
@@ -1214,8 +1336,12 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
         if not lot_no:
             return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
 
-        data = _query_lot_info(lot_no)
+        # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
+        data = _query_plan_lot_info(lot_no) if from_plan else _query_lot_info(lot_no)
         if not data:
+            if from_plan:
+                return jsonify({'success': False, 'found': False,
+                                'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
             return jsonify({'success': False, 'found': False,
                             'message': f'未找到 LOT「{lot_no}」的登录资料'})
 
@@ -1244,7 +1370,7 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             data['multiplier'] = mult if mult is not None else 1
             data['multiplier_matched'] = mult is not None
             data['multiplier_rule'] = rule
-            # 可入库上限：计划登录数量优先，未登录计划则入荷数量（供前端提交前提示）
+            # 可入库上限：计划登录数量（无计划已在反查入口阻断，供前端提交前提示）
             limit, source = _prod_inbound_qty_limit(lot_no)
             data['qty_limit'] = limit
             data['qty_limit_source'] = source
@@ -1265,17 +1391,19 @@ def plan_lot_lookup():
 def production_lot_lookup():
     """GET /mes/api/production/lot_lookup?lot_no=xxx&date=YYYY-MM-DD 生产入库用 LOT 反查。
 
+    数据源为计划登录（plan_login）：未登录计划直接阻断并提示联系生管登录计划。
     额外返回默认作业者（按登录账号）与按品番匹配的最新生效单价，供前端自动带出。
     """
-    return _make_lot_lookup_view('can_mes_production', with_operator=True, with_price=True)()
+    return _make_lot_lookup_view('can_mes_production', with_operator=True, with_price=True,
+                                 from_plan=True)()
 
 
 def quality_lot_lookup():
     """GET /mes/api/quality/lot_lookup?lot_no=xxx 品质检查用 LOT 反查。
 
-    自动带出：品番/车种（来自 LOT 登录资料）、计划数量（plan_login）、
-    已生产入库数量（production_inbound 汇总），以及可包装上限
-    （计划数量 − 已登记包装数量），供前端提示与提交前校验。
+    数据源为计划登录（plan_login）：未登录计划直接阻断并提示联系生管登录计划。
+    自动带出：品番/车种/客户、计划数量（同 LOT 合计）、已生产入库数量，
+    以及可包装上限（计划数量 − 已登记包装数量），供前端提示与提交前校验。
     """
     user, err = _require_perm('can_mes_quality')
     if err:
@@ -1286,34 +1414,30 @@ def quality_lot_lookup():
         return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
 
     from app_factory import db
-    from models.plan_login import PlanLogin
     from models.production_inbound import ProductionInbound
 
-    # LOT 登录资料（可能不存在，此时以计划登录/入库数据兜底品番）
-    data = _query_lot_info(lot_no) or {'lot_no': lot_no, 'pno': '', 'vehicle_type': '', 'item_name': '', 'qty': 0}
-
-    plan = PlanLogin.query.filter_by(lot_no=lot_no).first()
-    if plan:
-        data['pno'] = data.get('pno') or (plan.pno or '')
-        data['plan_qty'] = int(plan.plan_qty or 0)
-        data['customer'] = plan.customer or ''
-    else:
-        data['plan_qty'] = 0
-        data['customer'] = ''
+    # 计划登录资料：无计划记录即阻断，必须等待生管登录计划后再继续
+    data = _query_plan_lot_info(lot_no)
+    if not data:
+        return jsonify({'success': False, 'found': False,
+                        'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
 
     inbound = db.session.query(
         db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0)
     ).filter(ProductionInbound.lot_no == lot_no).scalar()
     data['inbound_qty'] = int(inbound or 0)
 
+    # 该 LOT 的生产作业者清单：同一 LOT 多人作业时，包装需选择归属作业者
+    op_rows = (db.session.query(ProductionInbound.operator)
+               .filter(ProductionInbound.lot_no == lot_no)
+               .filter(ProductionInbound.operator.isnot(None))
+               .distinct().all())
+    data['operators'] = sorted({(o or '').strip() for (o,) in op_rows if (o or '').strip()})
+
     # 可包装上限 = 计划数量 − 已登记包装数量（已含其他批次占用）
     limit, source = _quality_qty_limit(lot_no)
     data['pack_qty_limit'] = limit
     data['pack_qty_limit_source'] = source
-
-    if not data.get('pno') and data['plan_qty'] == 0 and data['inbound_qty'] == 0:
-        return jsonify({'success': False, 'found': False,
-                        'message': f'未找到 LOT「{lot_no}」的计划/入库记录'})
 
     return jsonify({'success': True, 'found': True, 'data': data})
 
