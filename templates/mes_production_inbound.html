@@ -257,6 +257,9 @@
         // 当前 LOT 的可入库上限（计划登录数量）；null 表示无限制
         let lotQtyLimit = null;
         let lotQtyLimitSource = '';
+        // 上限明细：计划合计 / 已入库，用于报错时说明数量去向
+        let lotPlanTotal = 0;
+        let lotUsedQty = 0;
         // 该 LOT 是否未登录计划：true 时禁止保存，必须等生管登录计划后再继续
         let lotPlanMissing = false;
 
@@ -459,6 +462,7 @@
             document.getElementById('modal-title').textContent = g ? '编辑' : '新增';
             // 切换记录时清空上次的记忆，避免用错 LOT 的上限
             lotQtyLimit = null; lotQtyLimitSource = ''; lotPlanMissing = false;
+            lotPlanTotal = 0; lotUsedQty = 0;
             document.getElementById('f-id').value = g ? g.id : '';
             document.getElementById('f-date').value = g ? g.inbound_date : today();
             document.getElementById('f-lot').value = g ? g.lot_no : '';
@@ -481,57 +485,76 @@
         }
 
         // 输入 LOT 后回车/失焦，自动带出品番、车种、作业者、单价
-        function lookupLot() {
+        // opts.silent=true 时静默刷新（不弹窗、不回填表单），供保存前校验使用
+        // opts.excludeId 指定要排除的记录 ID（编辑时排除自身，避免已全量入库被算成剩余 0）
+        function lookupLot(opts) {
+            opts = opts || {};
             const lot = document.getElementById('f-lot').value.trim();
-            if (!lot) { lotQtyLimit = null; lotQtyLimitSource = ''; lotPlanMissing = false; return; }
+            const resetLimit = () => {
+                lotQtyLimit = null; lotQtyLimitSource = ''; lotPlanMissing = false;
+                lotPlanTotal = 0; lotUsedQty = 0;
+            };
+            if (!lot) { resetLimit(); return Promise.resolve({found: false, message: ''}); }
             // 带入库日期与作业者，便于后端匹配生效单价与倍数规则
             const qs = new URLSearchParams({lot_no: lot});
             const d = document.getElementById('f-date').value;
             if (d) qs.set('date', d);
             const op = operatorEl.value.trim();
             if (op) qs.set('operator', op);
-            fetch(API + '/lot_lookup?' + qs.toString())
+            // 编辑时排除当前记录自身，否则该记录已入库的数量会把剩余额度吃成 0
+            const excludeId = opts.excludeId !== undefined
+                ? opts.excludeId : document.getElementById('f-id').value;
+            if (excludeId) qs.set('exclude_id', excludeId);
+            return fetch(API + '/lot_lookup?' + qs.toString())
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success || !res.found) {
                         // 未登录计划：标记阻断，保存时不允许继续
-                        lotQtyLimit = null; lotQtyLimitSource = ''; lotPlanMissing = true;
-                        alert((res && res.message) || '未找到 LOT 资料');
-                        return;
+                        resetLimit(); lotPlanMissing = true;
+                        const msg = (res && res.message) || '未找到 LOT 资料';
+                        if (!opts.silent) alert(msg);
+                        return {found: false, message: msg};
                     }
                     lotPlanMissing = false;
-                    const d = res.data;
-                    // 记录该 LOT 的可入库上限，用于提交前预校验
-                    lotQtyLimit = (d.qty_limit === null || d.qty_limit === undefined) ? null : parseInt(d.qty_limit, 10);
-                    lotQtyLimitSource = d.qty_limit_source || '';
-                    document.getElementById('f-pno').value = d.pno || '';
-                    document.getElementById('f-vehicle').value = d.vehicle_type || '';
+                    const data = res.data;
+                    // 记录该 LOT 的可入库上限与明细，用于提交前预校验
+                    lotQtyLimit = (data.qty_limit === null || data.qty_limit === undefined) ? null : parseInt(data.qty_limit, 10);
+                    lotQtyLimitSource = data.qty_limit_source || '';
+                    lotPlanTotal = parseInt(data.plan_total, 10) || 0;
+                    lotUsedQty = parseInt(data.used_qty, 10) || 0;
+                    if (opts.silent) return {found: true, data: data};
+                    document.getElementById('f-pno').value = data.pno || '';
+                    document.getElementById('f-vehicle').value = data.vehicle_type || '';
                     if ((parseInt(document.getElementById('f-qty').value, 10) || 0) === 0) {
-                        document.getElementById('f-qty').value = d.qty || 0;
+                        document.getElementById('f-qty').value = data.qty || 0;
                     }
                     // 默认作业者：仅当当前为空时自动填充，避免覆盖手工修改
-                    if (!operatorEl.value && d.operator) {
-                        setOperator(d.operator);
+                    if (!operatorEl.value && data.operator) {
+                        setOperator(data.operator);
                     }
                     // 单价：仅当有权限且当前为 0/空时自动填充（单价由系统计算，用户不可改）
                     const priceEl = document.getElementById('f-unit-price');
                     if (CAN_UNMASK && (parseFloat(priceEl.value) || 0) === 0
-                        && d.unit_price !== '' && d.unit_price !== null) {
-                        priceEl.value = d.unit_price;
+                        && data.unit_price !== '' && data.unit_price !== null) {
+                        priceEl.value = data.unit_price;
                     }
                     // 倍数：命中规则时自动带出并提示；否则重置为 1
                     const multEl = document.getElementById('f-multiplier');
                     const hintEl = document.getElementById('multiplier-hint');
-                    if (d.multiplier_matched) {
-                        multEl.value = d.multiplier;
+                    if (data.multiplier_matched) {
+                        multEl.value = data.multiplier;
                         hintEl.textContent = '（已匹配规则）';
                     } else {
                         multEl.value = 1;
                         hintEl.textContent = '';
                     }
                     refreshFinalPrice();
+                    return {found: true, data: data};
                 })
-                .catch(() => alert('LOT 查询失败'));
+                .catch(() => {
+                    if (!opts.silent) alert('LOT 查询失败');
+                    return {found: false, message: 'LOT 查询失败'};
+                });
         }
 
         function save() {
@@ -547,13 +570,25 @@
                 remark: document.getElementById('f-remark').value.trim()
             };
             if (!payload.inbound_date || !payload.pno) { alert('入库日期与品番为必填项'); return; }
-            // 该 LOT 未登录计划：阻断保存，必须等生管登录计划后再继续
-            if (lotPlanMissing) { alert('该 LOT 未登录计划，请联系生管登录计划后再继续'); return; }
-            // 提交前预校验：入库数量不得超过计划登录数量
-            if (lotQtyLimit !== null && payload.inbound_qty > lotQtyLimit) {
-                alert(`入库数量（${payload.inbound_qty}）超出「${lotQtyLimitSource || '可入库上限'}」（${lotQtyLimit}）`);
-                return;
-            }
+            // 提交前静默刷新上限（编辑时排除自身），避免使用打开弹窗时缓存的旧额度
+            lookupLot({silent: true, excludeId: id || undefined}).then(chk => {
+                if (!chk.found) {
+                    alert(chk.message || '该 LOT 未登录计划，请联系生管登录计划后再继续');
+                    return;
+                }
+                // 该 LOT 未登录计划：阻断保存，必须等生管登录计划后再继续
+                if (lotPlanMissing) { alert('该 LOT 未登录计划，请联系生管登录计划后再继续'); return; }
+                // 提交前预校验：入库数量不得超过计划登录数量（含计划合计与已入库明细）
+                if (lotQtyLimit !== null && payload.inbound_qty > lotQtyLimit) {
+                    alert(`入库数量（${payload.inbound_qty}）超出「${lotQtyLimitSource || '计划登录数量'}」可入库上限（剩余 ${lotQtyLimit}）：计划合计 ${lotPlanTotal}，已入库 ${lotUsedQty}`);
+                    return;
+                }
+                submitSave(id, payload);
+            });
+        }
+
+        // 实际提交（预校验通过后调用）
+        function submitSave(id, payload) {
             fetch(id ? (API + '/' + id) : API, {
                 method: id ? 'PUT' : 'POST',
                 headers: {'Content-Type': 'application/json'},

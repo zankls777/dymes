@@ -244,6 +244,15 @@ def _to_datetime(val):
     return None
 
 
+def _to_int_arg(val):
+    """把查询参数解析为正整数；空值或非法值返回 None。"""
+    try:
+        num = int(str(val).strip())
+    except (TypeError, ValueError):
+        return None
+    return num if num > 0 else None
+
+
 # --------------------------------------------------------------------------
 # 页面路由
 # --------------------------------------------------------------------------
@@ -874,7 +883,7 @@ def _import_rows(user, cfg, rows, field_to_header, required):
                 row_qty = int(float(data.get('check_qty') or 0))
             except (TypeError, ValueError):
                 row_qty = 0
-            limit, source = _quality_qty_limit(lot_no)
+            limit, source, _ = _quality_qty_limit(lot_no)
             if limit is None:
                 errors.append({'row': row_no,
                                'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
@@ -893,7 +902,7 @@ def _import_rows(user, cfg, rows, field_to_header, required):
                 row_qty = int(float(data.get('inbound_qty') or 0))
             except (TypeError, ValueError):
                 row_qty = 0
-            limit, source = _prod_inbound_qty_limit(lot_no)
+            limit, source, _ = _prod_inbound_qty_limit(lot_no)
             if limit is None:
                 errors.append({'row': row_no,
                                'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
@@ -1052,7 +1061,9 @@ def _prod_inbound_qty_limit(lot_no, exclude_id=None):
     不再回退 LOT 登录的入荷数量；未登录计划时不提供上限，
     由调用方阻断并提示联系生管登录计划。
 
-    返回 (剩余可入库上限, 上限来源说明) 或 (None, '') 表示未登录计划。
+    返回 (剩余可入库上限, 上限来源说明, 明细)：
+        明细 = {'plan_total': 计划合计, 'used': 已入库合计}
+    未登录计划时返回 (None, '', {})。
     exclude_id：编辑场景下排除当前记录本身已占用的入库数量，避免误判超量。
     """
     from app_factory import db
@@ -1061,17 +1072,16 @@ def _prod_inbound_qty_limit(lot_no, exclude_id=None):
 
     lot_no = (lot_no or '').strip()
     if not lot_no:
-        return None, ''
+        return None, '', {}
 
     # 查询前禁用自动 flush：Excel 导入同批次已 add 未提交的行由调用方
     # 用 batch_lot_qty 单独累计，若此处自动 flush 会重复扣减导致上限被低估
     with db.session.no_autoflush:
-        plan_total = db.session.query(
+        plan_total = int(db.session.query(
             db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
-        ).filter(PlanLogin.lot_no == lot_no).scalar()
-        limit = int(plan_total or 0)
-        if limit <= 0:
-            return None, ''
+        ).filter(PlanLogin.lot_no == lot_no).scalar() or 0)
+        if plan_total <= 0:
+            return None, '', {}
 
         # 该 LOT 已入库总量（编辑时排除当前记录），防止多笔累计超量
         used_q = db.session.query(
@@ -1080,7 +1090,8 @@ def _prod_inbound_qty_limit(lot_no, exclude_id=None):
         if exclude_id is not None:
             used_q = used_q.filter(ProductionInbound.id != exclude_id)
         used = int(used_q.scalar() or 0)
-    return max(limit - used, 0), '计划登录数量'
+    return (max(plan_total - used, 0), '计划登录数量',
+            {'plan_total': plan_total, 'used': used})
 
 
 def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
@@ -1097,13 +1108,16 @@ def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
     except (TypeError, ValueError):
         qty = 0
 
-    limit, source = _prod_inbound_qty_limit(lot_no, exclude_id)
+    limit, source, detail = _prod_inbound_qty_limit(lot_no, exclude_id)
     if limit is None:
         # 该 LOT 未登录计划：阻断，必须等待生管登录计划后再继续
         return jsonify({'success': False,
                         'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)}), 400
     if qty > limit:
-        return jsonify({'success': False, 'message': f'入库数量（{qty}）超出「{source}」可入库上限（{limit}）。'}), 400
+        return jsonify({'success': False,
+                        'message': (f'入库数量（{qty}）超出「{source}」可入库上限（剩余 {limit}）：'
+                                    f'计划合计 {detail.get("plan_total", 0)}，'
+                                    f'已入库 {detail.get("used", 0)}。')}), 400
     return None
 
 
@@ -1116,13 +1130,15 @@ def _quality_qty_limit(lot_no, exclude_id=None):
     已包装数量按 LOT 汇总（不区分作业者），保证同一 LOT 多人作业合计不超上限。
 
     exclude_id：编辑场景下排除当前记录自身已占用的检查数量，避免误判超量。
-    返回 (剩余可包装上限, 上限来源说明) 或 (None, '') 表示未登录计划。
+    返回 (剩余可包装上限, 上限来源说明, 明细)：
+        明细 = {'plan_total': 计划合计, 'used': 已包装合计}
+    未登录计划时返回 (None, '', {})。
     """
     from app_factory import db
 
     lot_no = (lot_no or '').strip()
     if not lot_no:
-        return None, ''
+        return None, '', {}
 
     # 查询前禁用自动 flush：Excel 导入同批次已 add 未提交的行由调用方
     # 用 batch_lot_qty 单独累计，若此处自动 flush 会重复扣减导致上限被低估
@@ -1130,12 +1146,11 @@ def _quality_qty_limit(lot_no, exclude_id=None):
     from models.quality_check import QualityCheck
     with db.session.no_autoflush:
         # 计划登录数量（同 LOT 多笔计划按合计，与结算口径一致）
-        plan_total = db.session.query(
+        plan_total = int(db.session.query(
             db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
-        ).filter(PlanLogin.lot_no == lot_no).scalar()
-        limit = int(plan_total or 0)
-        if limit <= 0:
-            return None, ''
+        ).filter(PlanLogin.lot_no == lot_no).scalar() or 0)
+        if plan_total <= 0:
+            return None, '', {}
 
         # 该 LOT 已登记的包装数量（编辑时排除当前记录），防止多笔/多人累计超量
         used_q = db.session.query(
@@ -1144,7 +1159,8 @@ def _quality_qty_limit(lot_no, exclude_id=None):
         if exclude_id is not None:
             used_q = used_q.filter(QualityCheck.id != exclude_id)
         used = int(used_q.scalar() or 0)
-    return max(limit - used, 0), '计划登录数量'
+    return (max(plan_total - used, 0), '计划登录数量',
+            {'plan_total': plan_total, 'used': used})
 
 
 def _check_quality_qty(record, cfg, data, exclude_id=None):
@@ -1162,14 +1178,16 @@ def _check_quality_qty(record, cfg, data, exclude_id=None):
     except (TypeError, ValueError):
         qty = 0
 
-    limit, source = _quality_qty_limit(lot_no, exclude_id)
+    limit, source, detail = _quality_qty_limit(lot_no, exclude_id)
     if limit is None:
         # 该 LOT 未登录计划：阻断，必须等待生管登录计划后再继续
         return jsonify({'success': False,
                         'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)}), 400
     if qty > limit:
         return jsonify({'success': False,
-                        'message': f'包装数量（{qty}）超出「{source}」可包装上限（{limit}）。'}), 400
+                        'message': (f'包装数量（{qty}）超出「{source}」可包装上限（剩余 {limit}）：'
+                                    f'计划合计 {detail.get("plan_total", 0)}，'
+                                    f'已包装 {detail.get("used", 0)}。')}), 400
     return None
 
 
@@ -1370,10 +1388,14 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             data['multiplier'] = mult if mult is not None else 1
             data['multiplier_matched'] = mult is not None
             data['multiplier_rule'] = rule
-            # 可入库上限：计划登录数量（无计划已在反查入口阻断，供前端提交前提示）
-            limit, source = _prod_inbound_qty_limit(lot_no)
+            # 可入库上限：计划登录数量 − 已入库数量（编辑时排除当前记录自身，
+            # 避免已全量入库的记录在编辑时被算成剩余 0）
+            exclude_id = _to_int_arg(request.args.get('exclude_id'))
+            limit, source, detail = _prod_inbound_qty_limit(lot_no, exclude_id)
             data['qty_limit'] = limit
             data['qty_limit_source'] = source
+            data['plan_total'] = detail.get('plan_total', 0)
+            data['used_qty'] = detail.get('used', 0)
 
         return jsonify({'success': True, 'found': True, 'data': data})
 
@@ -1434,10 +1456,13 @@ def quality_lot_lookup():
                .distinct().all())
     data['operators'] = sorted({(o or '').strip() for (o,) in op_rows if (o or '').strip()})
 
-    # 可包装上限 = 计划数量 − 已登记包装数量（已含其他批次占用）
-    limit, source = _quality_qty_limit(lot_no)
+    # 可包装上限 = 计划数量 − 已登记包装数量（编辑时排除当前记录自身）
+    exclude_id = _to_int_arg(request.args.get('exclude_id'))
+    limit, source, detail = _quality_qty_limit(lot_no, exclude_id)
     data['pack_qty_limit'] = limit
     data['pack_qty_limit_source'] = source
+    data['plan_total'] = detail.get('plan_total', 0)
+    data['packed_qty'] = detail.get('used', 0)
 
     return jsonify({'success': True, 'found': True, 'data': data})
 

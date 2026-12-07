@@ -182,6 +182,9 @@
         let cache = {};
         let lotLimit = null;  // 可包装上限（计划登录数量 − 已包装数量，null 表示不限制）
         let lotLimitSource = '';  // 上限来源（计划登录数量）
+        // 上限明细：计划合计 / 已包装，用于报错时说明数量去向
+        let lotPlanTotal = 0;
+        let lotPackedQty = 0;
         // 该 LOT 是否未登录计划：true 时禁止保存，必须等生管登录计划后再继续
         let lotPlanMissing = false;
 
@@ -310,6 +313,7 @@
             document.getElementById('lot-hint').style.display = 'none';
             lotLimit = null;  // 重置上限，待重新反查后刷新
             lotLimitSource = '';
+            lotPlanTotal = 0; lotPackedQty = 0;
             lotPlanMissing = false;  // 重置「未登录计划」标记
             modal.show();
             // 编辑时自动按 LOT 反查，带出可包装上限供校验
@@ -318,35 +322,53 @@
         }
 
         // 输入 LOT 后回车/失焦：自动带出品番、车种，并展示计划数量与已入库数量供参考
-        function lookupLot() {
+        // opts.silent=true 时静默刷新（不弹提示、不回填表单），供保存前校验使用
+        // opts.excludeId 指定要排除的记录 ID（编辑时排除自身，避免已全量包装被算成剩余 0）
+        function lookupLot(opts) {
+            opts = opts || {};
             const lot = document.getElementById('f-lot').value.trim();
             const hint = document.getElementById('lot-hint');
-            if (!lot) { hint.style.display = 'none'; return; }
-            fetch(API + '/lot_lookup?lot_no=' + encodeURIComponent(lot))
+            const resetLimit = () => {
+                lotLimit = null; lotLimitSource = '';
+                lotPlanTotal = 0; lotPackedQty = 0;
+            };
+            if (!lot) { resetLimit(); if (!opts.silent) hint.style.display = 'none'; return Promise.resolve({found: false, message: ''}); }
+            const qs = new URLSearchParams({lot_no: lot});
+            // 编辑时排除当前记录自身，否则该记录已包装的数量会把剩余额度吃成 0
+            const excludeId = opts.excludeId !== undefined
+                ? opts.excludeId : document.getElementById('f-id').value;
+            if (excludeId) qs.set('exclude_id', excludeId);
+            return fetch(API + '/lot_lookup?' + qs.toString())
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success || !res.found) {
                         // 未登录计划：标记阻断，保存时不允许继续
                         lotPlanMissing = true;
-                        lotLimit = null; lotLimitSource = '';
-                        hint.style.display = 'block';
-                        hint.className = 'alert alert-warning py-2 px-3 mb-2 small';
-                        hint.textContent = (res && res.message) || '未找到该 LOT 的资料';
-                        return;
+                        resetLimit();
+                        const msg = (res && res.message) || '未找到该 LOT 的资料';
+                        if (!opts.silent) {
+                            hint.style.display = 'block';
+                            hint.className = 'alert alert-warning py-2 px-3 mb-2 small';
+                            hint.textContent = msg;
+                        }
+                        return {found: false, message: msg};
                     }
                     lotPlanMissing = false;
                     const d = res.data;
-                    document.getElementById('f-pno').value = d.pno || '';
-                    document.getElementById('f-vehicle').value = d.vehicle_type || '';
-                    // 记录可包装上限（计划登录数量 − 已登记包装数量），供提交前校验
+                    // 记录可包装上限与明细（计划登录数量 − 已登记包装数量），供提交前校验
                     lotLimit = (d.pack_qty_limit === null || d.pack_qty_limit === undefined)
                         ? null : Number(d.pack_qty_limit);
                     lotLimitSource = d.pack_qty_limit_source || '';
+                    lotPlanTotal = parseInt(d.plan_total, 10) || 0;
+                    lotPackedQty = parseInt(d.packed_qty, 10) || 0;
+                    if (opts.silent) return {found: true, data: d};
+                    document.getElementById('f-pno').value = d.pno || '';
+                    document.getElementById('f-vehicle').value = d.vehicle_type || '';
                     hint.style.display = 'block';
                     hint.className = 'alert alert-info py-2 px-3 mb-2 small';
                     let txt = `计划数量：${d.plan_qty || 0}　已生产入库数量：${d.inbound_qty || 0}`;
                     if (lotLimit !== null) {
-                        txt += `　可包装上限（${lotLimitSource || '计划数量'}−已包装）：${lotLimit}`;
+                        txt += `　可包装上限（${lotLimitSource || '计划数量'}−已包装 ${lotPackedQty}）：${lotLimit}`;
                     }
                     // 作业者候选：单人作业自动选中，多人作业提示手动选择包装归属
                     const opList = d.operators || [];
@@ -359,8 +381,9 @@
                         txt += `　生产作业者：${opList[0]}`;
                     }
                     hint.textContent = txt;
+                    return {found: true, data: d};
                 })
-                .catch(() => {});
+                .catch(() => ({found: false, message: 'LOT 查询失败'}));
         }
 
         // Excel 上传：按中文表头识别（品番/LOT/检查数量 必填）
@@ -401,13 +424,25 @@
             if (!payload.check_at || !payload.pno) { alert('包装日期与品番为必填项'); return; }
             if (!payload.lot_no) { alert('LOT NO 为必填项'); return; }
             if (!payload.check_qty) { alert('检查数量为必填项'); return; }
-            // 该 LOT 未登录计划：阻断保存，必须等生管登录计划后再继续
-            if (lotPlanMissing) { alert('该 LOT 未登录计划，请联系生管登录计划后再继续'); return; }
-            // 包装数量不得超过可包装上限（计划登录数量 − 已包装；已反查时生效）
-            if (lotLimit !== null && payload.check_qty > lotLimit) {
-                alert(`包装数量（${payload.check_qty}）超出「${lotLimitSource || '计划登录数量'}」可包装上限（${lotLimit}）`);
-                return;
-            }
+            // 提交前静默刷新上限（编辑时排除自身），避免使用打开弹窗时缓存的旧额度
+            lookupLot({silent: true, excludeId: id || undefined}).then(chk => {
+                if (!chk.found) {
+                    alert(chk.message || '该 LOT 未登录计划，请联系生管登录计划后再继续');
+                    return;
+                }
+                // 该 LOT 未登录计划：阻断保存，必须等生管登录计划后再继续
+                if (lotPlanMissing) { alert('该 LOT 未登录计划，请联系生管登录计划后再继续'); return; }
+                // 包装数量不得超过可包装上限（含计划合计与已包装明细）
+                if (lotLimit !== null && payload.check_qty > lotLimit) {
+                    alert(`包装数量（${payload.check_qty}）超出「${lotLimitSource || '计划登录数量'}」可包装上限（剩余 ${lotLimit}）：计划合计 ${lotPlanTotal}，已包装 ${lotPackedQty}`);
+                    return;
+                }
+                submitSave(id, payload);
+            });
+        }
+
+        // 实际提交（预校验通过后调用）
+        function submitSave(id, payload) {
             fetch(id ? (API + '/' + id) : API, {
                 method: id ? 'PUT' : 'POST',
                 headers: {'Content-Type': 'application/json'},
