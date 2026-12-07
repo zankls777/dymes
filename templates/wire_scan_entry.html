@@ -1145,30 +1145,46 @@
                 if (!lotNo) { showResult(false, '请填写 LOT'); manualLot.focus(); return; }
                 if (!circuitNo) { showResult(false, '请填写 回路号'); manualCircuit.focus(); return; }
                 if (!machineNo) { showResult(false, '请填写 号机'); manualMachine.focus(); return; }
-                // 查重复：已保存 或 待保存
-                const dup = records.find(r => r.lot_no === lotNo && r.machine_no === machineNo);
-                const dupPending = pending.find(x => x.lot_no === lotNo && x.machine_no === machineNo);
-                if (dup || dupPending) {
-                    showResult(false, `该LOT下号机 <b>${esc(machineNo)}</b> 已录入${dupPending ? '（待保存）' : ''}`);
+                // 查重规则与扫描框一致：同 LOT + 回路号 才算重复（同一号机不同回路允许录入）
+                const circUp = circuitNo.trim().toUpperCase();
+                const dupSaved = records.find(r => r.lot_no === lotNo && r.machine_no
+                    && (r.circuit_no || '').trim().toUpperCase() === circUp);
+                const dupPending = pending.find(x => x.lot_no === lotNo && x.machine_no
+                    && (x.circuit_no || '').trim().toUpperCase() === circUp);
+                const dup = dupSaved || dupPending;
+                if (dup) {
+                    showResult(false, `该 LOT + 回路号 <b>${esc(circuitNo)}</b> 已录入`
+                        + `（号机 ${esc((dup.machine_no || '').split('$')[0])}），不能重复录入`);
                     manualMachine.select();
                     return;
                 }
-                pending.push({
-                    tmpId: 'p' + (++tmpSeq),
-                    lot_no: lotNo,
-                    circuit_no: circuitNo,
-                    machine_no: machineNo,
-                    wire_qty: 0,
-                    scan_at: localStamp(),  // 手动添加时刻（UTC+8），保存时按此刻排序落库
-                    created_by_name: CURRENT_USER_NAME
-                });
+                // 同 LOT + 回路号 的无号机占位行（同图纸兄弟回路带入）：直接补号机，避免同回路出现两行
+                const placeholder = pending.find(x => x.lot_no === lotNo && !x.machine_no
+                    && (x.circuit_no || '').trim().toUpperCase() === circUp);
+                let targetTmpId;
+                if (placeholder) {
+                    placeholder.machine_no = machineNo;
+                    placeholder.scan_at = localStamp();  // 补号机时刻（UTC+8），保存时按此刻排序落库
+                    targetTmpId = placeholder.tmpId;
+                } else {
+                    pending.push({
+                        tmpId: 'p' + (++tmpSeq),
+                        lot_no: lotNo,
+                        circuit_no: circuitNo,
+                        machine_no: machineNo,
+                        wire_qty: 0,
+                        scan_at: localStamp(),  // 手动添加时刻（UTC+8），保存时按此刻排序落库
+                        created_by_name: CURRENT_USER_NAME
+                    });
+                    targetTmpId = pending[pending.length - 1].tmpId;
+                }
                 showResult(true, `已手动添加：LOT <b>${esc(lotNo)}</b>，回路号 <b>${esc(circuitNo)}</b>，号机 <b>${esc(machineNo)}</b>，请填写补线数量`);
                 manualLot.value = '';
                 manualCircuit.value = '';
                 manualMachine.value = '';
                 render(searchInput.value);
                 // 焦点切到刚添加的数量框直接填数量
-                const addedInput = document.querySelector(`.qty-edit[data-tmp="${pending[pending.length - 1].tmpId}"]`);
+                const addedInput = document.querySelector(`.qty-edit[data-tmp="${targetTmpId}"]`);
                 if (addedInput) {
                     addedInput.focus();
                     addedInput.select();
