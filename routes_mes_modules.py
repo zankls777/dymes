@@ -99,14 +99,14 @@ PAGES = {
             ('created_by_name', '操作人'), ('created_at', '创建时间'),
             ('updated_at', '更新时间'),
         ],
-        # Excel 导入：必填 品番 / LOT / 入库数量；单价由系统按品番自动计算，不收用户填写
+        # Excel 导入：必填 品番 / LOT / 入库数量 / 作业者；单价由系统按品番自动计算，不收用户填写
         'upload_map': {
             '品番': 'pno', 'LOT': 'lot_no', 'LOT NO': 'lot_no', 'LOTNO': 'lot_no',
             '入库数量': 'inbound_qty', '数量': 'inbound_qty',
             '入库日期': 'inbound_date', '车种': 'vehicle_type',
             '作业者': 'operator', '备注': 'remark',
         },
-        'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'inbound_qty': '入库数量'},
+        'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'inbound_qty': '入库数量', 'operator': '作业者'},
     },
     'quality': {
         'route': '/quality',
@@ -427,8 +427,8 @@ def _apply_prod_unit_price(record, cfg, data):
 def _validate_payload(cfg, data):
     """表单必填校验：基于 upload_required（字段->中文名），返回错误信息或 None。
 
-    计划登录：品番/LOT/数量/客户 必填；品质检查：品番/LOT/检查数量 必填；
-    单价登陆：品番/单价 必填。日期字段另行校验格式。
+    计划登录：品番/LOT/数量/客户 必填；生产入库：品番/LOT/入库数量/作业者 必填；
+    品质检查：品番/LOT/检查数量 必填；单价登陆：品番/单价 必填。日期字段另行校验格式。
     """
     for field, cn in (cfg.get('upload_required') or {}).items():
         val = data.get(field)

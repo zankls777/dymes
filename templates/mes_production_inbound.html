@@ -209,7 +209,7 @@
                             <input type="number" class="form-control" id="f-qty" min="0" value="0">
                         </div>
                         <div class="col-6">
-                            <label class="form-label">作业者</label>
+                            <label class="form-label">作业者 <span class="text-danger">*</span></label>
                             <select class="form-select" id="f-operator">
                                 <option value="">请选择作业者</option>
                             </select>
@@ -570,6 +570,8 @@
                 remark: document.getElementById('f-remark').value.trim()
             };
             if (!payload.inbound_date || !payload.pno) { alert('入库日期与品番为必填项'); return; }
+            // 作业者必填：用于计价倍数匹配与作业追溯，不允许留空提交
+            if (!payload.operator) { alert('作业者为必填项'); return; }
             // 提交前静默刷新上限（编辑时排除自身），避免使用打开弹窗时缓存的旧额度
             lookupLot({silent: true, excludeId: id || undefined}).then(chk => {
                 if (!chk.found) {
