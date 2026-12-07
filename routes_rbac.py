@@ -9,9 +9,11 @@ RBAC 权限组与权限管理 API
     - 前端通过 GET /rbac/api/catalog 获取权限目录并渲染权限树
 """
 
-from flask import Blueprint, jsonify, render_template, request, session
+from flask import Blueprint, jsonify, redirect, request, session, url_for
+from sqlalchemy import func, or_
 
 from app_factory import db
+from models.rbac import UserGroup
 from utils.permission_utils import check_permission
 from utils import rbac_service
 
@@ -41,13 +43,12 @@ def _log_rbac(operation_type, operation_desc, target_type, target_id=None, targe
 # ============================================================
 @rbac_bp.route('/roles', methods=['GET'])
 def role_management_page():
-    """权限组与权限管理页面"""
-    from flask import redirect, url_for
+    """兼容旧入口：统一跳转到「用户与权限管理」页的角色权限标签"""
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
     if not check_permission(session['user_id'], 'can_system_management'):
         return '<h3>403 无权访问</h3><p>您没有权限组管理页面的访问权限。</p>', 403
-    return render_template('role_management.html')
+    return redirect(url_for('main.user_management', tab='roles'))
 
 
 # ============================================================
@@ -71,7 +72,17 @@ def api_list_groups():
     if err:
         return err
     groups = rbac_service.list_groups()
-    return jsonify({'success': True, 'groups': [g.to_dict() for g in groups]})
+    # 一次性统计各权限组成员数，避免前端逐个请求
+    counts = dict(
+        db.session.query(UserGroup.group_id, func.count(UserGroup.id))
+        .group_by(UserGroup.group_id).all()
+    )
+    data = []
+    for g in groups:
+        item = g.to_dict()
+        item['member_count'] = int(counts.get(g.id, 0))
+        data.append(item)
+    return jsonify({'success': True, 'groups': data})
 
 
 @rbac_bp.route('/api/groups', methods=['POST'])
@@ -85,6 +96,7 @@ def api_create_group():
         code=(data.get('code') or '').strip(),
         description=data.get('description'),
         sort_order=int(data.get('sort_order') or 0),
+        data_scope=data.get('data_scope') or 'all',
     )
     if ok:
         from models.operation_log import OperationType, TargetType
@@ -108,6 +120,7 @@ def api_update_group(group_id):
         description=data.get('description'),
         sort_order=data.get('sort_order'),
         is_active=data.get('is_active'),
+        data_scope=data.get('data_scope'),
     )
     if ok:
         from models.operation_log import OperationType, TargetType
@@ -258,4 +271,44 @@ def api_get_effective_permissions(user_id):
     if err:
         return err
     perms = rbac_service.compute_effective_permissions(user_id, use_cache=False)
-    return jsonify({'success': True, 'permissions': perms})
+    return jsonify({
+        'success': True,
+        'permissions': perms,
+        'data_scope': rbac_service.get_user_data_scope(user_id),
+        'data_scope_label': rbac_service.DATA_SCOPE_LABELS.get(
+            rbac_service.get_user_data_scope(user_id), '全部数据'),
+    })
+
+
+# ============================================================
+# 权限审计日志
+# ============================================================
+@rbac_bp.route('/api/audit/recent', methods=['GET'])
+def api_audit_recent():
+    """返回最近的权限相关操作日志，供审计标签页展示"""
+    err = _guard()
+    if err:
+        return err
+    from models.operation_log import OperationLog
+
+    # 仅保留人员与权限相关操作类型，避免混入业务操作
+    audit_types = [
+        'add_user', 'update_user', 'delete_user', 'enable_user', 'disable_user',
+        'reset_password', 'change_password', 'update_permissions', 'delete_permission',
+        'add_group', 'update_group', 'delete_group',
+        'set_group_permissions', 'set_user_groups', 'set_user_overrides',
+    ]
+    try:
+        limit = min(int(request.args.get('limit') or 50), 200)
+    except (TypeError, ValueError):
+        limit = 50
+    keyword = (request.args.get('keyword') or '').strip()
+
+    q = OperationLog.query.filter(OperationLog.operation_type.in_(audit_types))
+    if keyword:
+        like = f'%{keyword}%'
+        q = q.filter(or_(OperationLog.username.like(like),
+                         OperationLog.operation_desc.like(like),
+                         OperationLog.target_name.like(like)))
+    rows = q.order_by(OperationLog.created_at.desc()).limit(limit).all()
+    return jsonify({'success': True, 'logs': [r.to_dict() for r in rows]})

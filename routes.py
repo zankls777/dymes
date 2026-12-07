@@ -10011,6 +10011,19 @@ def login():
                 flash('该账号已被禁用，请联系管理员', 'danger')
                 return redirect(url_for('main.login', next=request.url))
 
+            # 账号有效期校验：expire_at 为空表示长期有效，过期后禁止登录
+            _expire_at = getattr(user, 'expire_at', None)
+            if _expire_at and _expire_at < datetime.now():
+                current_app.logger.warning(f"用户 {username} 账号已过期({_expire_at})，拒绝登录")
+                try:
+                    log_login(username, False)
+                except Exception as e:
+                    logger.debug('操作异常已降级处理: %s', e)
+                if request.is_json:
+                    return jsonify({'message': '该账号已过期，请联系管理员'}), 403
+                flash('该账号已过期，请联系管理员', 'danger')
+                return redirect(url_for('main.login', next=request.url))
+
             # remember = request.form.get('remember', False)  # 获取是否勾选"记住我"
             # login_user(user, remember=remember)  # 使用Flask-Login的remember参数
             login_user(user)
@@ -10132,6 +10145,16 @@ def user_management():
             is_operator = request.form.get('is_operator') == 'on'
             full_name = (request.form.get('full_name') or '').strip() or None
             department = (request.form.get('department') or '').strip() or None
+            # 岗位与账号有效期（可空）：有效期格式 YYYY-MM-DD，非法值按空处理
+            position = (request.form.get('position') or '').strip() or None
+            expire_at_raw = (request.form.get('expire_at') or '').strip()
+            expire_at = None
+            if expire_at_raw:
+                try:
+                    expire_at = datetime.strptime(expire_at_raw, '%Y-%m-%d')
+                except ValueError:
+                    flash('账号有效期格式应为 YYYY-MM-DD', 'error')
+                    return redirect(url_for('main.user_management'))
 
             if UserInfo.query.filter_by(username=username).first():
                 flash('用户名已存在', 'error')
@@ -10143,6 +10166,8 @@ def user_management():
                     password=generate_password_hash(password), 
                     full_name=full_name,
                     department=department,
+                    position=position,
+                    expire_at=expire_at,
                     is_admin=is_admin,
                     is_operator=is_operator,
                     created_by=current_user_id,
@@ -10321,6 +10346,8 @@ def user_management():
                     _alphabet = _string.ascii_letters + _string.digits + '!@#$%^&*-_=+'
                     _new_pwd = ''.join(_secrets.choice(_alphabet) for _ in range(16))
                     flash(f'已生成强随机密码：{_new_pwd}（请妥善交付给用户）', 'success')
+                # 关键修复：把新口令真正写入数据库（此前仅生成未落库）
+                user.password = generate_password_hash(_new_pwd)
                 # 记录修改者信息
                 current_user_id = session.get('user_id')
                 if hasattr(user, 'updated_by'):

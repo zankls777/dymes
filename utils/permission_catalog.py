@@ -166,6 +166,7 @@ PERMISSION_CATALOG = [
     _p('can_user_mgmt_add_user', '添加用户', 'user_management', 'action', 10),
     _p('can_user_mgmt_change_password', '修改密码', 'user_management', 'action', 20),
     _p('can_user_mgmt_reset_password', '重置密码', 'user_management', 'action', 30),
+    _p('can_user_mgmt_edit_user', '编辑人员信息', 'user_management', 'action', 35),
     _p('can_user_mgmt_manage_permissions', '管理用户权限', 'user_management', 'action', 40),
     _p('can_user_mgmt_delete_user', '删除用户', 'user_management', 'action', 50),
 

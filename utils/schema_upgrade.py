@@ -33,8 +33,16 @@ COLUMN_UPGRADES = {
         # 用户基本信息扩展
         ('full_name', 'VARCHAR(80)'),
         ('department', 'VARCHAR(80)'),
+        # 岗位：标准版人员管理用于展示/筛选，不做独立岗位表
+        ('position', 'VARCHAR(80)'),
+        # 账号有效期：为空表示长期有效，到期后禁止登录
+        ('expire_at', 'DATETIME'),
         # 是否作业者：用于限定生产入库页面的作业者下拉候选
         ('is_operator', 'BOOLEAN NOT NULL DEFAULT 0'),
+    ],
+    # 权限组（角色）数据范围：all=全部数据，department=本部门，self=本人创建
+    'permission_group': [
+        ('data_scope', "VARCHAR(16) DEFAULT 'all'"),
     ],
     'file_info': [
         ('first_subpno', 'VARCHAR(100)'),

@@ -437,6 +437,13 @@
                         opts.push(`<option value="${esc(it.name)}">${esc(it.name)}${it.team ? '（' + esc(it.team) + '）' : ''}</option>`);
                     });
                     operatorEl.innerHTML = opts.join('');
+                    // 候选加载晚于弹窗打开时：新增且未选作业者，仅当当前账号是候选成员才补默认值
+                    if (!operatorEl.value
+                        && document.getElementById('f-id').value === ''
+                        && document.getElementById('item-modal').classList.contains('show')
+                        && operatorTeamMap.hasOwnProperty(DEFAULT_OPERATOR)) {
+                        setOperator(DEFAULT_OPERATOR);
+                    }
                     // 同步填充筛选区「作业人」下拉，与录入下拉候选一致
                     const filterOp = document.getElementById('filter-operator');
                     if (filterOp) {
@@ -469,8 +476,12 @@
             document.getElementById('f-pno').value = g ? g.pno : '';
             document.getElementById('f-vehicle').value = g ? g.vehicle_type : '';
             document.getElementById('f-qty').value = g ? g.inbound_qty : 0;
-            // 作业者：编辑时用记录值；新增时默认绑定当前登录账号
-            setOperator(g ? (g.operator || '') : DEFAULT_OPERATOR);
+            // 作业者：编辑时用记录值；新增时仅当当前账号在作业者候选内才默认预填，否则留空让用户选择
+            if (g) {
+                setOperator(g.operator || '');
+            } else {
+                setOperator(operatorTeamMap.hasOwnProperty(DEFAULT_OPERATOR) ? DEFAULT_OPERATOR : '');
+            }
             document.getElementById('f-unit-price').value = g ? (CAN_UNMASK ? (g.unit_price || 0) : '') : (CAN_UNMASK ? 0 : '');
             // 无权限时单价/倍数输入框占位打码，避免误认为可编辑
             document.getElementById('f-unit-price').placeholder = CAN_UNMASK ? '' : '***';
@@ -528,8 +539,8 @@
                     if ((parseInt(document.getElementById('f-qty').value, 10) || 0) === 0) {
                         document.getElementById('f-qty').value = data.qty || 0;
                     }
-                    // 默认作业者：仅当当前为空时自动填充，避免覆盖手工修改
-                    if (!operatorEl.value && data.operator) {
+                    // 默认作业者：仅当为空且该值是候选中真实作业者时回填，避免带入非作业者账号
+                    if (!operatorEl.value && data.operator && operatorTeamMap.hasOwnProperty(data.operator)) {
                         setOperator(data.operator);
                     }
                     // 单价：仅当有权限且当前为 0/空时自动填充（单价由系统计算，用户不可改）

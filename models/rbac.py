@@ -100,6 +100,8 @@ class PermissionGroup(db.Model):
     sort_order = db.Column(db.Integer, default=0, comment='排序号')
     is_builtin = db.Column(db.Boolean, default=False, comment='是否内置（内置不可删除）')
     is_active = db.Column(db.Boolean, default=True, comment='是否启用')
+    # 数据范围（标准版预设）：all=全部数据，department=本部门数据，self=本人创建数据
+    data_scope = db.Column(db.String(16), default='all', comment='数据范围：all/department/self')
     create_time = db.Column(db.DateTime, default=datetime.utcnow)
     update_time = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -112,6 +114,7 @@ class PermissionGroup(db.Model):
             'sort_order': self.sort_order,
             'is_builtin': self.is_builtin,
             'is_active': self.is_active,
+            'data_scope': self.data_scope or 'all',
         }
 
     def __repr__(self):

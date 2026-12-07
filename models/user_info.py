@@ -7,14 +7,17 @@ class UserInfo(db.Model, UserMixin):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False)
     password = db.Column(db.String(120), nullable=False)
-    # 用户基本信息扩展：姓名、部门
+    # 用户基本信息扩展：姓名、部门、岗位
     full_name = db.Column(db.String(80), nullable=True, comment='姓名')
     department = db.Column(db.String(80), nullable=True, comment='部门')
+    position = db.Column(db.String(80), nullable=True, comment='岗位')
     is_admin = db.Column(db.Boolean, default=False)
     # 是否作业者：仅勾选的账号才会出现在生产入库等页面的「作业者」下拉中
     is_operator = db.Column(db.Boolean, default=False, nullable=False, comment='是否作业者')
     # 账号启用状态：False 表示已禁用，禁止登录及一切权限校验
     is_active = db.Column(db.Boolean, default=True, nullable=False, comment='账号是否启用')
+    # 账号有效期：为空表示长期有效；到期后禁止登录
+    expire_at = db.Column(db.DateTime, nullable=True, comment='账号有效期')
     create_time = db.Column(db.DateTime, default=datetime.utcnow)
     update_time = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     # 操作人相关字段

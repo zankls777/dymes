@@ -19,6 +19,7 @@
 CSRF：本蓝图通过 app_factory 整体豁免（JSON + fetch 调用策略，与 rbac_bp / mes_bp 一致）。
 """
 import io
+import json
 import re
 
 from flask import Blueprint, jsonify, request, session, send_file
@@ -27,10 +28,19 @@ from sqlalchemy import or_
 from db import db
 from models.user_info import UserInfo
 from models.rbac import UserGroup
+from models.system_setting import get_setting, set_setting
 from utils.permission_utils import check_permission
 from utils import rbac_service
 
 user_mgmt_bp = Blueprint('user_mgmt', __name__, url_prefix='/api/user-mgmt')
+
+# 组织基础选项：部门 / 岗位以 JSON 数组存 system_setting，避免新增表结构
+ORG_DEPT_KEY = 'user_departments'
+ORG_POSITION_KEY = 'user_positions'
+ORG_DEPT_DEFAULT = ['生产部', '品质部', '仓库', '生管资材', '设备部', '行政部', '外驻']
+ORG_POSITION_DEFAULT = ['员工', '班组长', '操作员', '质检员', '仓管员', '计划员', '主管', '经理']
+# 单个选项最大长度，与前端输入框 maxlength 保持一致
+_ORG_ITEM_MAX_LEN = 80
 
 # 用户名规则：3-32 位，字母/数字/下划线/点/连字符
 _USERNAME_RE = re.compile(r'^[A-Za-z0-9_.\-]{3,32}$')
@@ -79,15 +89,96 @@ def _user_to_dict(u, effective=None, group_names=None):
         'username': u.username,
         'full_name': u.full_name or '',
         'department': u.department or '',
+        'position': u.position or '',
         'is_admin': bool(u.is_admin),
         'is_active': bool(u.is_active),
         'is_operator': bool(u.is_operator),
+        'expire_at': u.expire_at.strftime('%Y-%m-%d') if u.expire_at else '',
         'create_time': u.create_time.strftime('%Y-%m-%d %H:%M:%S') if u.create_time else '',
         'update_time': u.update_time.strftime('%Y-%m-%d %H:%M:%S') if u.update_time else '',
         'group_names': group_names or [],
         'permission_count': len(effective) if effective else 0,
         'is_self': u.id == session.get('user_id'),
     }
+
+
+def _current_is_admin():
+    """当前登录人是否管理员，用于管理员账号的保护判断。"""
+    uid = session.get('user_id')
+    if not uid:
+        return False
+    u = db.session.get(UserInfo, uid)
+    return bool(u and u.is_admin)
+
+
+def _distinct_user_values(column):
+    """取出用户表中已使用的非空值，用于合并进筛选项。"""
+    return [value for (value,) in
+            db.session.query(column)
+            .filter(column.isnot(None), column != '')
+            .distinct().all()]
+
+
+def _clean_org_list(values):
+    """清洗选项列表：去空、去重、限制长度，并保持录入顺序。"""
+    result = []
+    for item in values or []:
+        text = str(item or '').strip()[:_ORG_ITEM_MAX_LEN]
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _load_org_list(key, defaults):
+    """读取组织选项清单。
+
+    配置缺失或内容损坏时回落到内置默认值，保证首次打开页面就有可选项。
+    """
+    raw = get_setting(key)
+    if not raw:
+        return list(defaults)
+    try:
+        items = json.loads(raw)
+    except (TypeError, ValueError):
+        return list(defaults)
+    if not isinstance(items, list):
+        return list(defaults)
+    return _clean_org_list(items)
+
+
+def _merge_org_options(presets, used):
+    """预设选项在前，历史数据追加在后，去重后返回。"""
+    merged = list(presets)
+    for item in used:
+        if item and item not in merged:
+            merged.append(item)
+    return merged
+
+
+def _parse_expire_at(value):
+    """把前端传入的日期解析为 datetime；空值返回 None。
+
+    支持 YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD 三种写法，
+    并统一归到当天 23:59:59，避免账号在到期日零点就失效。
+    """
+    import datetime as _dt
+
+    if value is None:
+        return None
+    # 兼容日期对象（表单或内部调用可能直接传 date/datetime）
+    if isinstance(value, _dt.datetime):
+        return value.replace(hour=23, minute=59, second=59, microsecond=0)
+    if isinstance(value, _dt.date):
+        return _dt.datetime(value.year, value.month, value.day, 23, 59, 59)
+    text = str(value).strip()
+    if not text:
+        return None
+    for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%Y.%m.%d', '%Y-%m-%d %H:%M:%S'):
+        try:
+            return _dt.datetime.strptime(text, fmt).replace(hour=23, minute=59, second=59)
+        except ValueError:
+            continue
+    raise ValueError('日期格式应为 YYYY-MM-DD')
 
 
 def _collect_group_names(user_ids):
@@ -208,10 +299,13 @@ def api_meta():
     if err:
         return err
 
-    departments = [d for (d,) in
-                   db.session.query(UserInfo.department)
-                   .filter(UserInfo.department.isnot(None), UserInfo.department != '')
-                   .distinct().order_by(UserInfo.department).all()]
+    # 预设选项 + 用户表已有值：既保证新选项可用，也不让历史数据从筛选里消失
+    departments = _merge_org_options(
+        _load_org_list(ORG_DEPT_KEY, ORG_DEPT_DEFAULT),
+        _distinct_user_values(UserInfo.department))
+    positions = _merge_org_options(
+        _load_org_list(ORG_POSITION_KEY, ORG_POSITION_DEFAULT),
+        _distinct_user_values(UserInfo.position))
 
     groups = [{'id': g.id, 'name': g.name, 'code': g.code}
               for g in rbac_service.list_groups()]
@@ -219,8 +313,51 @@ def api_meta():
     return jsonify({
         'success': True,
         'departments': departments,
+        'positions': positions,
         'groups': groups,
         'permission_tree': rbac_service.build_permission_tree(),
+    })
+
+
+# ---------------------------------------------------------------------------
+# 2.1) 组织基础选项：部门 / 岗位维护
+# ---------------------------------------------------------------------------
+@user_mgmt_bp.route('/org-options', methods=['GET'])
+def api_get_org_options():
+    """读取预设的组织选项（供「组织设置」弹窗编辑）。"""
+    err = _guard()
+    if err:
+        return err
+    return jsonify({
+        'success': True,
+        'departments': _load_org_list(ORG_DEPT_KEY, ORG_DEPT_DEFAULT),
+        'positions': _load_org_list(ORG_POSITION_KEY, ORG_POSITION_DEFAULT),
+    })
+
+
+@user_mgmt_bp.route('/org-options', methods=['POST'])
+def api_save_org_options():
+    """保存组织选项，供人员录入提示与筛选下拉复用。"""
+    err = _guard('can_user_mgmt_edit_user')
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    departments = _clean_org_list(data.get('departments'))
+    positions = _clean_org_list(data.get('positions'))
+
+    set_setting(ORG_DEPT_KEY, json.dumps(departments, ensure_ascii=False), '人员部门选项')
+    set_setting(ORG_POSITION_KEY, json.dumps(positions, ensure_ascii=False), '人员岗位选项')
+    db.session.commit()
+
+    from models.operation_log import OperationType
+    _log(OperationType.SET_ORG_OPTIONS,
+         f'更新组织选项: 部门{len(departments)}项，岗位{len(positions)}项')
+
+    return jsonify({
+        'success': True,
+        'departments': departments,
+        'positions': positions,
     })
 
 
@@ -243,7 +380,7 @@ def api_import_template():
     ws = wb.active
     ws.title = '用户导入模板'
 
-    headers = ['用户名*', '密码*', '姓名', '部门', '权限组', '是否管理员']
+    headers = ['用户名*', '密码*', '姓名', '部门', '岗位', '有效期', '权限组', '是否管理员']
     ws.append(headers)
 
     header_fill = PatternFill('solid', fgColor='4A6FA5')
@@ -253,11 +390,11 @@ def api_import_template():
         cell.font = header_font
         cell.alignment = Alignment(horizontal='center', vertical='center')
 
-    # 示例行（提示用，导入时会被忽略或按实际解析）
-    ws.append(['zhangsan', 'abc12345', '张三', '生产部', '只读组', '否'])
-    ws.append(['lisi', 'abc12345', '李四', '品质部', '只读组', '否'])
+    # 示例行（提示用，导入前请删除）
+    ws.append(['zhangsan', 'abc12345', '张三', '生产部', '操作员', '', '只读组', '否'])
+    ws.append(['lisi', 'abc12345', '李四', '品质部', '质检员', '2030-12-31', '只读组', '否'])
 
-    widths = [18, 16, 14, 16, 18, 12]
+    widths = [18, 16, 14, 16, 16, 14, 18, 12]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + i)].width = w
 
@@ -269,6 +406,8 @@ def api_import_template():
         ['密码', '是', f'长度不少于{_MIN_PASSWORD_LEN}位'],
         ['姓名', '否', '用户真实姓名'],
         ['部门', '否', '所属部门，自由文本'],
+        ['岗位', '否', '岗位名称，自由文本（如：操作员、质检员）'],
+        ['有效期', '否', '账号到期日期，格式 YYYY-MM-DD；留空表示长期有效'],
         ['权限组', '否', '权限组名称（多个用英文逗号分隔），需与系统权限组一致'],
         ['是否管理员', '否', '填「是/Y/true/1」表示管理员，其他为普通用户'],
         ['', '', ''],
@@ -295,6 +434,45 @@ def api_import_template():
 # ---------------------------------------------------------------------------
 def _parse_bool(v):
     return str(v).strip().lower() in ('是', 'y', 'yes', 'true', '1', 'admin', '管理员')
+
+
+# Excel 表头 -> 内部字段映射（去掉必填星号与空白后匹配，兼容列顺序调整）
+_HEADER_ALIASES = {
+    '用户名': 'username',
+    '密码': 'password',
+    '姓名': 'full_name',
+    '部门': 'department',
+    '岗位': 'position',
+    '有效期': 'expire_at',
+    '权限组': 'group_str',
+    '是否管理员': 'is_admin',
+}
+
+
+def _normalize_header(value):
+    """表头归一化：去掉必填星号与空白"""
+    return re.sub(r'[\s*＊]', '', str(value or ''))
+
+
+def _parse_expire_cell(value):
+    """解析 Excel 有效期单元格：兼容日期对象与文本日期，返回 (datetime|None, 错误信息)"""
+    import datetime as _dt
+
+    if value is None or str(value).strip() == '':
+        return None, ''
+    if isinstance(value, _dt.datetime):
+        # Excel 日期单元格：统一归到当天 23:59:59，避免当天零点即过期
+        return value.replace(hour=23, minute=59, second=59, microsecond=0), ''
+    if isinstance(value, _dt.date):
+        return _dt.datetime(value.year, value.month, value.day, 23, 59, 59), ''
+    text = str(value).strip()
+    for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%Y.%m.%d'):
+        try:
+            d = _dt.datetime.strptime(text, fmt)
+            return d.replace(hour=23, minute=59, second=59), ''
+        except ValueError:
+            continue
+    return None, '有效期格式不正确（应为 YYYY-MM-DD）'
 
 
 @user_mgmt_bp.route('/import', methods=['POST'])
@@ -326,21 +504,46 @@ def api_import_users():
     seen_in_file = set()
     success_count = 0
 
-    rows = ws.iter_rows(min_row=2, values_only=True)
-    for idx, row in enumerate(rows, start=2):
+    # 表头映射：优先按列名定位（支持 8 列新模板），无法识别时回退旧版 6 列顺序
+    rows_iter = ws.iter_rows(min_row=1, values_only=True)
+    header_row = next(rows_iter, None)
+    col_map = {}
+    for i, h in enumerate(header_row or ()):
+        field = _HEADER_ALIASES.get(_normalize_header(h))
+        if field and field not in col_map:
+            col_map[field] = i
+
+    if 'username' in col_map:
+        # 新模板：表头行已消费，数据从第 2 行继续
+        data_rows = enumerate(rows_iter, start=2)
+    else:
+        col_map = {'username': 0, 'password': 1, 'full_name': 2,
+                   'department': 3, 'group_str': 4, 'is_admin': 5}
+        data_rows = enumerate(ws.iter_rows(min_row=2, values_only=True), start=2)
+
+    for idx, row in data_rows:
         # 跳过完全空行
         if row is None or all(c is None or str(c).strip() == '' for c in row):
             continue
 
-        def cell(i):
-            return str(row[i]).strip() if i < len(row) and row[i] is not None else ''
+        def cell(field):
+            """按字段名取单元格文本（缺列返回空串）"""
+            i = col_map.get(field)
+            if i is None or i >= len(row) or row[i] is None:
+                return ''
+            return str(row[i]).strip()
 
-        username = cell(0)
-        password = cell(1)
-        full_name = cell(2)
-        department = cell(3)
-        group_str = cell(4)
-        is_admin_raw = cell(5)
+        username = cell('username')
+        password = cell('password')
+        full_name = cell('full_name')
+        department = cell('department')
+        position = cell('position')
+        group_str = cell('group_str')
+        is_admin_raw = cell('is_admin')
+
+        # 有效期保留原始值，交给 _parse_expire_cell 兼容日期单元格
+        expire_idx = col_map.get('expire_at')
+        expire_raw = row[expire_idx] if expire_idx is not None and expire_idx < len(row) else None
 
         row_result = {'row': idx, 'username': username, 'ok': False, 'error': ''}
 
@@ -370,6 +573,13 @@ def api_import_users():
             results.append(row_result)
             continue
 
+        # 有效期解析：格式错误直接判该行失败，避免写入错误到期时间
+        expire_at, expire_err = _parse_expire_cell(expire_raw)
+        if expire_err:
+            row_result['error'] = expire_err
+            results.append(row_result)
+            continue
+
         # 权限组解析
         group_ids, invalid_groups = [], []
         if group_str:
@@ -392,6 +602,8 @@ def api_import_users():
                 password=generate_password_hash(password),
                 full_name=full_name or None,
                 department=department or None,
+                position=position or None,
+                expire_at=expire_at,
                 is_admin=is_admin,
                 created_by=operator_id,
                 updated_by=operator_id,
@@ -577,3 +789,223 @@ def api_update_profile(user_id):
     from models.operation_log import OperationType
     _log(OperationType.UPDATE_USER, f'更新用户信息: {user.username}')
     return jsonify({'success': True, 'user': _user_to_dict(user)})
+
+
+# ---------------------------------------------------------------------------
+# 8) 新增用户（JSON 接口，替代旧表单提交）
+# ---------------------------------------------------------------------------
+@user_mgmt_bp.route('/create', methods=['POST'])
+def api_create_user():
+    err = _guard('can_user_mgmt_add_user')
+    if err:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    username = (data.get('username') or '').strip()
+    password = data.get('password') or ''
+
+    if not _USERNAME_RE.match(username):
+        return jsonify({'success': False, 'error': '用户名格式不合法（3-32位字母/数字/_.-）'}), 400
+    if len(password) < _MIN_PASSWORD_LEN:
+        return jsonify({'success': False, 'error': f'密码长度不能少于{_MIN_PASSWORD_LEN}位'}), 400
+    if UserInfo.query.filter_by(username=username).first():
+        return jsonify({'success': False, 'error': '用户名已存在'}), 400
+    try:
+        expire_at = _parse_expire_at(data.get('expire_at'))
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+    from werkzeug.security import generate_password_hash
+    operator_id = session.get('user_id')
+    user = UserInfo(
+        username=username,
+        password=generate_password_hash(password),
+        full_name=(data.get('full_name') or '').strip() or None,
+        department=(data.get('department') or '').strip() or None,
+        position=(data.get('position') or '').strip() or None,
+        is_admin=bool(data.get('is_admin')),
+        is_operator=bool(data.get('is_operator')),
+        is_active=True,
+        expire_at=expire_at,
+        created_by=operator_id,
+        updated_by=operator_id,
+    )
+    try:
+        db.session.add(user)
+        db.session.flush()  # 先拿到用户 ID，再写权限组绑定
+        valid_groups = {g.id for g in rbac_service.list_groups()}
+        for gid in (data.get('group_ids') or []):
+            try:
+                gid = int(gid)
+            except (TypeError, ValueError):
+                continue
+            if gid in valid_groups:
+                db.session.add(UserGroup(user_id=user.id, group_id=gid, created_by=operator_id))
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': f'创建失败: {e}'}), 500
+
+    from models.operation_log import OperationType
+    _log(OperationType.ADD_USER, f'新增用户: {username}', 'user', user.id, username)
+    return jsonify({'success': True, 'user': _user_to_dict(user)})
+
+
+# ---------------------------------------------------------------------------
+# 9) 编辑用户信息（姓名 / 部门 / 岗位 / 有效期 / 作业者 / 管理员）
+# ---------------------------------------------------------------------------
+@user_mgmt_bp.route('/<int:user_id>', methods=['PUT'])
+def api_update_user(user_id):
+    err = _guard('can_user_mgmt_edit_user')
+    if err:
+        return err
+
+    user = db.session.get(UserInfo, user_id)
+    if not user:
+        return jsonify({'success': False, 'error': '用户不存在'}), 404
+    # 管理员账号只有管理员本人能改，避免普通操作员越权提权
+    if user.is_admin and not _current_is_admin():
+        return jsonify({'success': False, 'error': '不能修改管理员账号'}), 403
+
+    data = request.get_json(silent=True) or {}
+    if 'full_name' in data:
+        user.full_name = (data.get('full_name') or '').strip() or None
+    if 'department' in data:
+        user.department = (data.get('department') or '').strip() or None
+    if 'position' in data:
+        user.position = (data.get('position') or '').strip() or None
+    if 'is_operator' in data:
+        user.is_operator = bool(data.get('is_operator'))
+    if 'expire_at' in data:
+        try:
+            user.expire_at = _parse_expire_at(data.get('expire_at'))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+    if 'is_admin' in data and _current_is_admin():
+        new_admin = bool(data.get('is_admin'))
+        # 防止管理员误把自己降级后失去管理入口
+        if user.id == session.get('user_id') and not new_admin:
+            return jsonify({'success': False, 'error': '不能取消自己的管理员身份'}), 400
+        user.is_admin = new_admin
+
+    user.updated_by = session.get('user_id')
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': f'保存失败: {e}'}), 500
+
+    # 管理员身份变化会影响权限解析，主动失效缓存
+    rbac_service.invalidate_user_permission_cache(user_id)
+    from models.operation_log import OperationType
+    _log(OperationType.UPDATE_USER, f'编辑用户信息: {user.username}', 'user', user.id, user.username)
+    return jsonify({'success': True, 'user': _user_to_dict(user)})
+
+
+# ---------------------------------------------------------------------------
+# 10) 重置密码
+# ---------------------------------------------------------------------------
+@user_mgmt_bp.route('/<int:user_id>/reset-password', methods=['POST'])
+def api_reset_password(user_id):
+    err = _guard('can_user_mgmt_reset_password')
+    if err:
+        return err
+
+    user = db.session.get(UserInfo, user_id)
+    if not user:
+        return jsonify({'success': False, 'error': '用户不存在'}), 404
+    # 非管理员不能重置管理员密码
+    if user.is_admin and not _current_is_admin():
+        return jsonify({'success': False, 'error': '不能重置管理员密码'}), 403
+
+    data = request.get_json(silent=True) or {}
+    new_pwd = (data.get('password') or '').strip()
+    if len(new_pwd) < _MIN_PASSWORD_LEN:
+        return jsonify({'success': False, 'error': f'密码长度不能少于{_MIN_PASSWORD_LEN}位'}), 400
+
+    from werkzeug.security import generate_password_hash
+    user.password = generate_password_hash(new_pwd)
+    user.updated_by = session.get('user_id')
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': f'重置失败: {e}'}), 500
+
+    from models.operation_log import OperationType
+    _log(OperationType.RESET_PASSWORD, f'重置用户密码: {user.username}', 'user', user.id, user.username)
+    return jsonify({'success': True, 'message': '密码已重置'})
+
+
+# ---------------------------------------------------------------------------
+# 11) 启用 / 停用账号
+# ---------------------------------------------------------------------------
+@user_mgmt_bp.route('/<int:user_id>/toggle', methods=['POST'])
+def api_toggle_user(user_id):
+    err = _guard('can_user_mgmt_delete_user')
+    if err:
+        return err
+
+    user = db.session.get(UserInfo, user_id)
+    if not user:
+        return jsonify({'success': False, 'error': '用户不存在'}), 404
+    if user.is_admin:
+        return jsonify({'success': False, 'error': '管理员账号不允许停用'}), 400
+    if user.id == session.get('user_id'):
+        return jsonify({'success': False, 'error': '不能停用自己的账号'}), 400
+
+    user.is_active = not bool(user.is_active)
+    user.updated_by = session.get('user_id')
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': f'操作失败: {e}'}), 500
+
+    rbac_service.invalidate_user_permission_cache(user_id)
+    from models.operation_log import OperationType
+    action = OperationType.ENABLE_USER if user.is_active else OperationType.DISABLE_USER
+    _log(action, f"{'启用' if user.is_active else '停用'}用户: {user.username}",
+         'user', user.id, user.username)
+    return jsonify({'success': True, 'is_active': bool(user.is_active)})
+
+
+# ---------------------------------------------------------------------------
+# 12) 删除用户（连同权限组、权限覆盖、日志归属一起清理）
+# ---------------------------------------------------------------------------
+@user_mgmt_bp.route('/<int:user_id>', methods=['DELETE'])
+def api_delete_user(user_id):
+    err = _guard('can_user_mgmt_delete_user')
+    if err:
+        return err
+
+    user = db.session.get(UserInfo, user_id)
+    if not user:
+        return jsonify({'success': False, 'error': '用户不存在'}), 404
+    if user.is_admin:
+        return jsonify({'success': False, 'error': '管理员账号不允许删除'}), 400
+    if user.id == session.get('user_id'):
+        return jsonify({'success': False, 'error': '不能删除自己的账号'}), 400
+
+    from models.operation_log import OperationLog, OperationType
+    from models.rbac import UserPermissionOverride
+    username = user.username
+    try:
+        # 权限关联先删，避免悬空记录
+        UserGroup.query.filter_by(user_id=user_id).delete()
+        UserPermissionOverride.query.filter_by(user_id=user_id).delete()
+        # 操作日志保留审计价值：user_id 置空，username 快照兜底
+        OperationLog.query.filter_by(user_id=user_id).update(
+            {'user_id': None, 'username': username})
+        # 他人记录中指向该用户的创建人/修改人一并置空
+        UserInfo.query.filter_by(created_by=user_id).update({'created_by': None})
+        UserInfo.query.filter_by(updated_by=user_id).update({'updated_by': None})
+        db.session.delete(user)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': f'删除失败: {e}'}), 500
+
+    rbac_service.invalidate_user_permission_cache(user_id)
+    _log(OperationType.DELETE_USER, f'删除用户: {username}', 'user', user_id, username)
+    return jsonify({'success': True, 'message': '用户已删除'})

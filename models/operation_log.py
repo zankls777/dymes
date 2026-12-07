@@ -78,6 +78,7 @@ class OperationType:
     ADD_USER = 'add_user'  # 添加用户
     DELETE_USER = 'delete_user'  # 删除用户
     UPDATE_USER = 'update_user'  # 更新用户
+    SET_ORG_OPTIONS = 'set_org_options'  # 更新组织基础选项（部门 / 岗位）
     ADD_VEHICLE_TYPE = 'add_vehicle_type'  # 添加车种
     DELETE_VEHICLE_TYPE = 'delete_vehicle_type'  # 删除车种
     UPDATE_VEHICLE_TYPE = 'update_vehicle_type'  # 更新车种

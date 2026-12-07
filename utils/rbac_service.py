@@ -31,6 +31,26 @@ from utils.permission_catalog import (
 # 不再维护独立 _PERM_CACHE，避免三套权限缓存各自为政、失效不同步。
 _PERM_TTL = 300  # 秒
 
+# ============================================================
+# 数据范围预设（标准版：以预设为主，不做自定义规则）
+# ============================================================
+DATA_SCOPE_ALL = 'all'                 # 全部数据
+DATA_SCOPE_DEPARTMENT = 'department'   # 本部门（主归属组织）数据
+DATA_SCOPE_SELF = 'self'               # 本人创建的数据
+DATA_SCOPE_LABELS = {
+    DATA_SCOPE_ALL: '全部数据',
+    DATA_SCOPE_DEPARTMENT: '本部门数据',
+    DATA_SCOPE_SELF: '本人创建数据',
+}
+# 数值越大范围越宽，多组绑定时取最宽值
+_DATA_SCOPE_WEIGHT = {DATA_SCOPE_ALL: 3, DATA_SCOPE_DEPARTMENT: 2, DATA_SCOPE_SELF: 1}
+
+
+def normalize_data_scope(value, default=DATA_SCOPE_ALL):
+    """把外部传入的数据范围收敛到预设值，非法值回退默认。"""
+    value = (value or '').strip().lower()
+    return value if value in _DATA_SCOPE_WEIGHT else default
+
 
 def _get_perm_cache():
     """返回统一的权限缓存实例（惰性导入，避免循环依赖）。"""
@@ -263,7 +283,7 @@ def list_groups():
                                           PermissionGroup.name).all()
 
 
-def create_group(name, code, description=None, sort_order=0):
+def create_group(name, code, description=None, sort_order=0, data_scope='all'):
     """创建权限组，返回 (成功, 消息, 权限组对象)"""
     try:
         if PermissionGroup.query.filter_by(code=code).first():
@@ -272,7 +292,8 @@ def create_group(name, code, description=None, sort_order=0):
             return False, '权限组名称已存在', None
 
         group = PermissionGroup(name=name, code=code, description=description,
-                                sort_order=sort_order)
+                                sort_order=sort_order,
+                                data_scope=normalize_data_scope(data_scope))
         db.session.add(group)
         db.session.commit()
         return True, '权限组创建成功', group
@@ -282,8 +303,9 @@ def create_group(name, code, description=None, sort_order=0):
         return False, f'创建权限组失败: {e}', None
 
 
-def update_group(group_id, name=None, description=None, sort_order=None, is_active=None):
-    """更新权限组信息"""
+def update_group(group_id, name=None, description=None, sort_order=None,
+                 is_active=None, data_scope=None):
+    """更新权限组信息（含数据范围）"""
     try:
         group = db.session.get(PermissionGroup, group_id)
         if not group:
@@ -301,6 +323,8 @@ def update_group(group_id, name=None, description=None, sort_order=None, is_acti
             group.sort_order = sort_order
         if is_active is not None:
             group.is_active = is_active
+        if data_scope is not None:
+            group.data_scope = normalize_data_scope(data_scope)
 
         db.session.commit()
         invalidate_group_permission_cache(group_id)
@@ -343,12 +367,13 @@ def get_group_permission_map(group_id):
     Returns:
         dict: {
             'own': {code: 'allow'|'deny'},   # 本权限组显式配置
-            'effective': {code: bool}        # 合并后的最终结果
+            'effective': {code: bool},       # 合并后的最终结果
+            'data_scope': str                # 该组的数据范围预设
         }
     """
     group = db.session.get(PermissionGroup, group_id)
     if not group:
-        return {'own': {}, 'effective': {}}
+        return {'own': {}, 'effective': {}, 'data_scope': DATA_SCOPE_ALL}
 
     own = {gp.permission_code: gp.effect
            for gp in GroupPermission.query.filter_by(group_id=group_id).all()}
@@ -357,7 +382,8 @@ def get_group_permission_map(group_id):
     for code in PERMISSION_CODES:
         effective[code] = (own.get(code) == EFFECT_ALLOW)
 
-    return {'own': own, 'effective': effective}
+    return {'own': own, 'effective': effective,
+            'data_scope': normalize_data_scope(group.data_scope)}
 
 
 def set_group_permissions(group_id, allows=None, denies=None):
@@ -402,6 +428,32 @@ def set_group_permissions(group_id, allows=None, denies=None):
 # ============================================================
 def get_user_group_ids(user_id):
     return [ug.group_id for ug in UserGroup.query.filter_by(user_id=user_id).all()]
+
+
+def get_user_data_scope(user_id):
+    """计算用户最终数据范围：管理员=全部；多组取最宽（all > department > self）。
+
+    仅统计启用状态的权限组；无任何有效组时返回最小范围 self。
+    """
+    user = db.session.get(UserInfo, user_id)
+    if user is None:
+        return DATA_SCOPE_SELF
+    if user.is_admin:
+        return DATA_SCOPE_ALL
+
+    group_ids = get_user_group_ids(user_id)
+    if not group_ids:
+        return DATA_SCOPE_SELF
+
+    groups = PermissionGroup.query.filter(PermissionGroup.id.in_(group_ids)).all()
+    scope = DATA_SCOPE_SELF
+    for group in groups:
+        if not group.is_active:
+            continue
+        candidate = normalize_data_scope(group.data_scope, DATA_SCOPE_SELF)
+        if _DATA_SCOPE_WEIGHT[candidate] > _DATA_SCOPE_WEIGHT[scope]:
+            scope = candidate
+    return scope
 
 
 def get_group_member_ids(group_id):
