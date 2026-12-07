@@ -1,0 +1,11 @@
+{
+    "file":  "BOM3-PDA-1.7.0.apk",
+    "versionCode":  10,
+    "versionName":  "1.7.0",
+    "size":  328689,
+    "md5":  "d2b4980320510b5f8a7de6370863f5da",
+    "notes":  "支持在线检测更新；修复 Excel 导出问题。",
+    "force":  false,
+    "minVersionCode":  0,
+    "publishedAt":  "2026-12-07 16:54"
+}

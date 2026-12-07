@@ -106,6 +106,9 @@ def _check_maintenance_mode():
         allowed = ('/login', '/logout', '/maintenance')
         if path in allowed:
             return None
+        # App 在线更新接口放行：维护期间客户端仍需能检测/下载新版本
+        if path.startswith('/api/app/'):
+            return None
         # 管理员不受维护模式影响
         if session.get('is_admin'):
             return None
@@ -255,6 +258,7 @@ def create_app():
     from routes_mes import mes_bp
     from routes_mes_modules import mes_mod_bp
     from routes_user_mgmt import user_mgmt_bp
+    from routes_app_update import app_update_bp
 
     # 注册蓝图
     app.register_blueprint(main_bp)
@@ -264,6 +268,8 @@ def create_app():
     app.register_blueprint(mes_bp)
     app.register_blueprint(mes_mod_bp)
     app.register_blueprint(user_mgmt_bp)
+    # App 在线更新：版本检测 + 安装包下载（匿名可访问，仅暴露版本号与 APK）
+    app.register_blueprint(app_update_bp)
 
     # 用户管理扩展接口使用 JSON + fetch 调用，豁免 CSRF（与 rbac / mes 策略一致）
     try:

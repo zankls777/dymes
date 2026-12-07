@@ -111,6 +111,14 @@ class Config:
     PERMANENT_SESSION_LIFETIME = int(os.environ.get('SESSION_LIFETIME', '2592000'))
     SESSION_REFRESH_EACH_REQUEST = True
     
+    # ===== App 在线更新 =====
+    # APK 更新包目录：默认项目根目录 updates/，可通过环境变量 APP_UPDATE_DIR 覆盖
+    # 构建脚本 build.ps1 签名完成后会自动把新包与该目录的 version.json 一并写入
+    APP_UPDATE_DIR = os.environ.get(
+        'APP_UPDATE_DIR',
+        os.path.join(os.path.abspath(os.path.dirname(__file__)), 'updates')
+    )
+
     # Excel导入配置
     EXCEL_AUTO_DEDUP = os.environ.get('EXCEL_AUTO_DEDUP', 'true').lower() == 'true'  # 是否自动去重
     EXCEL_DEDUP_STRICT = os.environ.get('EXCEL_DEDUP_STRICT', 'false').lower() == 'true'  # 严格去重模式

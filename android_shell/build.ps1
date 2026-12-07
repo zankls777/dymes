@@ -1,10 +1,13 @@
-# BOM3 PDA shell - one-click build (no Android Studio / Gradle required)
+﻿# BOM3 PDA shell - one-click build (no Android Studio / Gradle required)
 # Requires: JDK with javac/keytool + Android SDK (platform-34 + build-tools 35.0.0)
-# Usage: powershell -ExecutionPolicy Bypass -File build.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File build.ps1 [-NoPublish]
+#   -NoPublish: 只构建到 dist/，不复制到服务端 updates/ 目录（默认会自动发布）
 #
 # Change app name  -> res/values/strings.xml  (app_name / splash_subtitle)
 # Change app logo  -> assets/logo.png         (square or any ratio, auto padded)
 # Change splash art-> assets/splash.png       (optional, falls back to logo.png)
+
+param([switch]$NoPublish)
 
 $ErrorActionPreference = 'Stop'
 
@@ -12,8 +15,10 @@ $root       = Split-Path -Parent $MyInvocation.MyCommand.Path
 $sdk        = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { Join-Path $env:LOCALAPPDATA 'Android\sdk' }
 $buildTools = Join-Path $sdk 'build-tools\35.0.0'
 $androidJar = Join-Path $sdk 'platforms\android-34\android.jar'
-$versionCode = 8
-$versionName = '1.5.0'
+$versionCode = 10
+$versionName = '1.7.0'
+# 发布到 updates/version.json 的更新说明（客户端弹窗展示，可自行修改）
+$updateNotes = '支持在线检测更新；修复 Excel 导出问题。'
 
 if (-not $env:JAVA_HOME) { $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot' }
 if (-not (Test-Path (Join-Path $env:JAVA_HOME 'bin\javac.exe'))) { throw 'javac not found, set JAVA_HOME' }
@@ -125,6 +130,32 @@ if (Test-Path $target) { Remove-Item $target -Force }
     --ks-pass "pass:$ksPass" --key-pass "pass:$ksPass" `
     --out $target "$out\app-aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
+
+# ---------- publish to server updates/ ----------
+# 服务端扫描该目录，按 APK 内的 versionCode 判断是否有新版本
+if (-not $NoPublish) {
+    Write-Host '[publish] copy to ..\updates'
+    $updatesDir = Join-Path (Split-Path -Parent $root) 'updates'
+    New-Item -ItemType Directory -Force -Path $updatesDir | Out-Null
+    $published = Join-Path $updatesDir $apkName
+    Copy-Item $target $published -Force
+
+    $meta = [ordered]@{
+        file           = $apkName
+        versionCode    = $versionCode
+        versionName    = $versionName
+        size           = (Get-Item $published).Length
+        md5            = (Get-FileHash -Algorithm MD5 $published).Hash.ToLower()
+        notes          = $updateNotes
+        force          = $false
+        minVersionCode = 0
+        publishedAt    = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    } | ConvertTo-Json
+    # 必须 UTF-8 无 BOM：服务端 json.load 遇 BOM 会解析失败
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $updatesDir 'version.json'), $meta, $utf8NoBom)
+    Write-Host "published: $published"
+}
 
 Write-Host ''
 Write-Host "OK: $target"
