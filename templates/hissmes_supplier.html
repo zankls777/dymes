@@ -66,7 +66,7 @@
                 <div class="row g-2 align-items-end">
                     <div class="col-6 col-md-2">
                         <label class="filter-label">工厂</label>
-                        <select class="form-select" id="fSite"></select>
+                        <select class="form-select" id="fSite"{% if not can_switch_factory %} disabled title="无切换工厂权限，已固定为青岛工厂"{% endif %}></select>
                     </div>
                     <div class="col-6 col-md-2">
                         <label class="filter-label">开始日期</label>

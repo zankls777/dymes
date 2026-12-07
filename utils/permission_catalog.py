@@ -222,6 +222,9 @@ PERMISSION_CATALOG = [
     # ---------- 资材在库（HISSMES 实时查询） ----------
     _p('can_hissmes_stock', '资材在库页面访问', 'hissmes_stock', 'page', 10),
     _p('can_hissmes_stock_export', '导出资材在库清单', 'hissmes_stock', 'action', 20),
+    # 资材在库 / 完成品在库查询 / 切压投入指示 三个页面共用
+    _p('can_hissmes_factory_switch', '切换查询工厂', 'hissmes_stock', 'action', 30,
+       '未授权时工厂固定为青岛，不可切换'),
 
     # ---------- 完成品在库查询（HISSMES 实时查询） ----------
     _p('can_hissmes_product', '完成品在库查询页面访问', 'hissmes_product', 'page', 10),

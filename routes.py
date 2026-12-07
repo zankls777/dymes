@@ -19946,6 +19946,20 @@ def _hissmes_perm(code):
     return bool(session.get('is_admin')) or check_permission(uid, code)
 
 
+# HISSMES 查询默认工厂：4 = 청도(青岛)경신전자
+HISSMES_DEFAULT_SITE = '4'
+
+
+def _hissmes_can_switch_factory():
+    """是否拥有切换查询工厂的权限（三个 HISSMES 查询页面共用）。"""
+    return _hissmes_perm('can_hissmes_factory_switch')
+
+
+def _hissmes_guard_site(site):
+    """无切换工厂权限时忽略传入的工厂参数，强制青岛工厂，避免绕过前端限制。"""
+    return site if _hissmes_can_switch_factory() else HISSMES_DEFAULT_SITE
+
+
 @main_bp.route('/hissmes/stock')
 @login_required
 def hissmes_stock():
@@ -19959,6 +19973,7 @@ def hissmes_stock():
         'hissmes_stock.html',
         can_export=_hissmes_perm('can_hissmes_stock_export'),
         can_manage_token=bool(session.get('is_admin')),
+        can_switch_factory=_hissmes_can_switch_factory(),
     )
 
 
@@ -20059,7 +20074,7 @@ def _hissmes_query_from_args():
     """从查询串读取筛选条件。"""
     g = lambda k: (request.args.get(k) or '').strip()
     return {
-        'site': g('site'),
+        'site': _hissmes_guard_site(g('site')),
         'compkind': g('compkind'),
         'pno': g('pno'),
         'lot': g('lot'),
@@ -20113,7 +20128,7 @@ def hissmes_stock_export():
 # ===== 完成品在库查询（HIWMS / BizWms.SelectProductInventory）=====
 def _hissmes_product_query_from_args():
     return {
-        'site': request.args.get('site', ''),
+        'site': _hissmes_guard_site(request.args.get('site', '')),
         'process_kind': request.args.get('process_kind', ''),
         'warehouse': request.args.get('warehouse', '[ALL]'),
         'location': request.args.get('location', '[ALL]'),
@@ -20135,6 +20150,7 @@ def hissmes_product():
         'hissmes_product.html',
         can_export=_hissmes_perm('can_hissmes_product_export'),
         can_manage_token=bool(session.get('is_admin')),
+        can_switch_factory=_hissmes_can_switch_factory(),
     )
 
 
@@ -20157,7 +20173,8 @@ def hissmes_product_filters():
         return jsonify({'ok': False, 'error': '未登录'}), 401
     if not check_permission(session.get('user_id'), 'can_hissmes_product'):
         return jsonify({'ok': False, 'error': '无权限'}), 403
-    site = request.args.get('site', '82')
+    # 无切换权限时固定青岛工厂，与查询数据保持一致
+    site = _hissmes_guard_site(request.args.get('site', HISSMES_DEFAULT_SITE))
     return jsonify({'ok': True, **_hissmes_api().get_product_filter_options(site)})
 
 
@@ -20200,7 +20217,7 @@ def hissmes_product_export():
 # ===== 切压投入指示（HIWMS / BizWms.SelectSupplierProcessManagement）=====
 def _hissmes_supplier_query_from_args():
     return {
-        'site': request.args.get('site', ''),
+        'site': _hissmes_guard_site(request.args.get('site', '')),
         'date_from': request.args.get('date_from', ''),
         'date_to': request.args.get('date_to', ''),
         'process_kind': request.args.get('process_kind', ''),
@@ -20221,6 +20238,7 @@ def hissmes_supplier():
         'hissmes_supplier.html',
         can_export=_hissmes_perm('can_hissmes_supplier_export'),
         can_manage_token=bool(session.get('is_admin')),
+        can_switch_factory=_hissmes_can_switch_factory(),
     )
 
 
