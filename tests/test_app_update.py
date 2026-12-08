@@ -274,5 +274,32 @@ class AppSystemUpdateTest(AppApiTestBase):
         self.assertIn('正在进行', data['error'])
 
 
+class LatestAppInfoTest(AppApiTestBase):
+    """首页 App 推荐卡数据源：get_latest_app_info 的返回值与降级行为。"""
+
+    @unittest.skipIf(not SAMPLE_APK, '缺少已构建的 APK 样本')
+    def test_returns_latest_apk_info(self):
+        from routes_app_update import get_latest_app_info
+        # 页面渲染阶段才有请求上下文，这里模拟首页请求
+        with self.app.test_request_context('/'):
+            info = get_latest_app_info()
+        self.assertIsNotNone(info)
+        # 下载地址必须是绝对 URL，手机扫码后才能直接下载
+        self.assertTrue(info['download_url'].startswith('http'))
+        self.assertIn('/api/app/download/', info['download_url'])
+        self.assertTrue(info['version_name'])
+        self.assertTrue(info['size_text'])
+        self.assertTrue(info['mtime_text'])
+
+    def test_returns_none_without_apk(self):
+        from routes_app_update import get_latest_app_info
+        # 清空更新目录，模拟尚未发布安装包的环境
+        for name in os.listdir(self.tmp):
+            if name.lower().endswith('.apk'):
+                os.remove(os.path.join(self.tmp, name))
+        with self.app.test_request_context('/'):
+            self.assertIsNone(get_latest_app_info())
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

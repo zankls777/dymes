@@ -248,6 +248,38 @@ def _with_time(info):
     return item
 
 
+def _format_size(num):
+    """字节数转可读大小，供页面展示安装包体积。"""
+    try:
+        num = float(num)
+    except (TypeError, ValueError):
+        return '--'
+    if num >= 1024 * 1024:
+        return '%.1f MB' % (num / (1024 * 1024))
+    return '%.0f KB' % max(1.0, num / 1024)
+
+
+def get_latest_app_info():
+    """供页面展示的最新 APK 信息（版本、大小、下载地址）。
+
+    无安装包或读取异常时返回 None，调用方据此隐藏下载入口；
+    下载地址用绝对 URL，首页二维码可被手机直接扫描下载。
+    """
+    try:
+        directory = _update_dir()
+        info = _pick(directory, _load_meta(directory))
+        if not info:
+            return None
+        item = _with_time(info)
+        item['size_text'] = _format_size(info['size'])
+        item['download_url'] = url_for(
+            'app_update.app_download', filename=info['file'], _external=True)
+        return item
+    except Exception as exc:
+        current_app.logger.warning('读取最新 APK 信息失败: %s', exc)
+        return None
+
+
 def _list_packages(directory):
     """列出目录内全部 APK，按 versionCode 倒序；损坏包跳过。"""
     items = []

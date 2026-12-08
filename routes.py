@@ -10875,8 +10875,15 @@ def index():
     cards = sort_cards_by_usage(session['user_id'], cards)
     # 卡片位置映射：数字越小越靠前（模板用 CSS order 控制显示顺序）
     card_order = {c['key']: i for i, c in enumerate(cards)}
+    # 移动端 App 推荐卡：取最新安装包信息，无包或异常时模板自动隐藏下载入口
+    app_info = None
+    try:
+        from routes_app_update import get_latest_app_info
+        app_info = get_latest_app_info()
+    except Exception as e:
+        current_app.logger.warning(f"读取移动端 App 信息失败: {str(e)}")
     return render_template('index.html', developer_info=get_developer_info(),
-                           card_order=card_order)
+                           card_order=card_order, app_info=app_info)
 
 
 def get_developer_info():

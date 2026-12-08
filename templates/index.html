@@ -153,6 +153,45 @@
         .role-admin { background: #fdeaea; color: #b91c1c; }
         .role-user { background: #e7f0ff; color: #1b6bff; }
 
+        /* ---------- 移动端 APP 推荐卡 ---------- */
+        .app-rec-card { border-radius: 12px; }
+        .app-rec-desc {
+            font-size: 0.82rem;
+            color: #64748b;
+            line-height: 1.6;
+            margin-bottom: 12px;
+        }
+        .app-qr-box { display: flex; justify-content: center; margin-bottom: 10px; }
+        .app-qr-box svg {
+            width: 132px;
+            height: 132px;
+            border: 1px solid #e8eef7;
+            border-radius: 8px;
+            padding: 6px;
+            background: #fff;
+        }
+        .app-qr-empty {
+            width: 132px;
+            height: 132px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px dashed #cbd5e1;
+            border-radius: 8px;
+            color: #94a3b8;
+            font-size: 0.75rem;
+            text-align: center;
+            line-height: 1.5;
+        }
+        .app-meta {
+            text-align: center;
+            font-size: 0.75rem;
+            color: #94a3b8;
+            margin-bottom: 10px;
+        }
+        .app-btn-row { display: flex; gap: 8px; }
+        .app-btn-row .btn { flex: 1; font-size: 0.8rem; font-weight: 600; }
+
         /* 移动端适配 */
         @media (max-width: 767.98px) {
             .hero-banner { padding: 20px 16px; }
@@ -240,6 +279,36 @@
                             {% endif %}
                             <li><a href="{{ url_for('main.logout') }}" class="btn btn-outline-danger btn-sm w-100 mt-2"><i class="fa fa-sign-out me-1"></i>退出登录</a></li>
                         </ul>
+                    </div>
+                </div>
+
+                <!-- 移动端 APP 推荐：扫码或点击按钮下载最新安装包 -->
+                <div class="card app-rec-card">
+                    <div class="card-header py-2">
+                        <i class="fa fa-mobile me-1" style="color:#1b6bff"></i> 移动端APP
+                    </div>
+                    <div class="card-body">
+                        <div class="app-rec-desc">推荐下载移动端APP，支持手机扫码录入、查询LOT单据、物料资料，随时随地处理现场业务。</div>
+                        {% if app_info %}
+                        <div class="app-qr-box" id="appQrBox" data-url="{{ app_info.download_url }}"></div>
+                        <div class="app-meta">v{{ app_info.version_name }} · {{ app_info.size_text }} · {{ app_info.mtime_text }}</div>
+                        <div class="app-btn-row">
+                            <a class="btn btn-primary btn-sm" href="{{ app_info.download_url }}">
+                                <i class="fa fa-android me-1"></i>安卓下载
+                            </a>
+                            <button class="btn btn-outline-secondary btn-sm" type="button" disabled title="iOS 版本暂未发布">
+                                <i class="fa fa-apple me-1"></i>iOS下载
+                            </button>
+                        </div>
+                        {% else %}
+                        <div class="app-qr-box">
+                            <div class="app-qr-empty">暂无安装包<br>请先在「关于」页发布</div>
+                        </div>
+                        <div class="app-btn-row">
+                            <button class="btn btn-secondary btn-sm" type="button" disabled><i class="fa fa-android me-1"></i>安卓下载</button>
+                            <button class="btn btn-secondary btn-sm" type="button" disabled><i class="fa fa-apple me-1"></i>iOS下载</button>
+                        </div>
+                        {% endif %}
                     </div>
                 </div>
             </div>
@@ -378,6 +447,7 @@
     </div>
 
     <script src="../static/js/bootstrap.bundle.min.js"></script>
+    <script src="{{ url_for('static', filename='js/qrcode_gen.js', v='20261208') }}"></script>
     <script>
         (function() {
             // 日期时间实时显示
@@ -392,6 +462,13 @@
             }
             refresh();
             setInterval(refresh, 1000);
+
+            // 移动端 APP 二维码：把下载地址渲染为离线二维码，手机扫码即可下载
+            var qrBox = document.getElementById('appQrBox');
+            if (qrBox && qrBox.dataset.url && window.QRCodeGen) {
+                var qrSvg = QRCodeGen.svg(qrBox.dataset.url, { ec: 'M', margin: 2 });
+                if (qrSvg) { qrBox.innerHTML = qrSvg; }
+            }
 
             // 侧边栏当前页高亮：主页
             document.querySelectorAll('.app-nav-link[href]').forEach(function(link) {
