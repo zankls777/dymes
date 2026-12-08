@@ -5325,6 +5325,122 @@ def wire_scan_entry():
                            current_user_name=current_user_name or '')
 
 
+@main_bp.route('/wire/scan_entry/draft', methods=['GET', 'POST', 'DELETE'])
+@login_required
+def wire_scan_entry_draft():
+    """扫描录入待保存清单草稿：按用户落库临时保存（2 小时滑动过期）。
+
+    背景：原先待保存清单只存浏览器 localStorage，换设备/换浏览器即丢失。
+    改为按用户唯一一条草稿落库，任意设备登录后可恢复继续编辑。
+
+    GET    ：读取当前用户草稿（过期自动清理，返回空清单）
+    POST   ：覆盖式保存整份清单（items 为空等价于删除草稿）
+    DELETE ：删除当前用户草稿（正式保存成功 / 一键清除后调用）
+    """
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': '未登录'}), 401
+    user_id = int(session['user_id'])
+    # 草稿是扫描录入的中间态：具备扫描或保存权限即可读写（管理员放行）
+    if not (session.get('is_admin')
+            or check_permission(user_id, 'can_wire_scan_entry_scan')
+            or check_permission(user_id, 'can_wire_scan_entry_save')):
+        return jsonify({'success': False, 'error': '无权限操作'}), 403
+
+    from models.wire_scan_draft import WireScanDraft
+
+    now = get_utc8_time()
+    draft = WireScanDraft.query.filter_by(user_id=user_id).first()
+    # 过期草稿惰性清理：过期即视为无草稿，避免脏数据长期驻留
+    if draft and draft.expires_at and draft.expires_at <= now:
+        db.session.delete(draft)
+        db.session.commit()
+        draft = None
+
+    def _expires_payload(d):
+        """统一输出过期信息：ISO 时间 + 剩余秒数（前端按剩余秒数倒计时，规避客户端时钟误差）"""
+        if not d or not d.expires_at:
+            return {'expires_at': None, 'remaining_seconds': 0}
+        remain = int((d.expires_at - now).total_seconds())
+        return {
+            'expires_at': d.expires_at.strftime('%Y-%m-%dT%H:%M:%S'),
+            'remaining_seconds': max(remain, 0),
+        }
+
+    if request.method == 'GET':
+        if not draft:
+            return jsonify({'success': True, 'items': [], 'item_count': 0,
+                            'expires_at': None, 'remaining_seconds': 0})
+        try:
+            payload = json.loads(draft.payload or '{}')
+        except (ValueError, TypeError):
+            payload = {}
+        items = payload.get('items') or []
+        resp = {'success': True, 'items': items,
+                'item_count': draft.item_count or len(items)}
+        resp.update(_expires_payload(draft))
+        return jsonify(resp)
+
+    if request.method == 'DELETE':
+        if draft:
+            db.session.delete(draft)
+            db.session.commit()
+        return jsonify({'success': True, 'item_count': 0,
+                        'expires_at': None, 'remaining_seconds': 0})
+
+    # ---- POST：整份覆盖保存 ----
+    data = request.get_json(silent=True) or {}
+    items = data.get('items')
+    if not isinstance(items, list):
+        return jsonify({'success': False, 'error': 'items 必须为数组'}), 400
+
+    # 仅保留必要字段并做类型清洗，防止脏数据撑大草稿
+    clean_items = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        lot_no = str(it.get('lot_no') or '').strip()
+        if not lot_no:
+            continue
+        try:
+            qty = int(str(it.get('wire_qty') or 0).replace(',', '').replace(' ', ''))
+        except (ValueError, TypeError):
+            qty = 0
+        clean_items.append({
+            'tmpId': str(it.get('tmpId') or ''),
+            'lot_no': lot_no,
+            'circuit_no': str(it.get('circuit_no') or '').strip(),
+            'machine_no': str(it.get('machine_no') or '').strip(),
+            'wire_qty': qty,
+            'scan_at': str(it.get('scan_at') or ''),
+            'created_by_name': str(it.get('created_by_name') or ''),
+        })
+
+    # 空清单等价于删除草稿（用户清空了待保存区）
+    if not clean_items:
+        if draft:
+            db.session.delete(draft)
+            db.session.commit()
+        return jsonify({'success': True, 'item_count': 0,
+                        'expires_at': None, 'remaining_seconds': 0})
+
+    expires_at = now + timedelta(hours=2)  # 滑动续期：每次写入重新计时 2 小时
+    payload_json = json.dumps({'items': clean_items}, ensure_ascii=False)
+    if draft:
+        draft.payload = payload_json
+        draft.item_count = len(clean_items)
+        draft.updated_at = now
+        draft.expires_at = expires_at
+    else:
+        draft = WireScanDraft(user_id=user_id, payload=payload_json,
+                              item_count=len(clean_items),
+                              created_at=now, updated_at=now, expires_at=expires_at)
+        db.session.add(draft)
+    db.session.commit()
+    resp = {'success': True, 'item_count': len(clean_items)}
+    resp.update(_expires_payload(draft))
+    return jsonify(resp)
+
+
 # 扫描录入：LOT 固定长度（示例 Q817A03Q = 8 位，如长度变化只需修改此常量）
 WIRE_LOT_LEN = 8
 

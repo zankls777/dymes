@@ -409,6 +409,7 @@ def _import_all_models():
     from models.invest_record import InvestmentRecord
     from models.auto_loading import AutoLoadingRecord
     from models.wire_scan_record import WireScanRecord
+    from models.wire_scan_draft import WireScanDraft
     from models.wire_scan_detail import WireScanDetail
     from models.wire_crimp_login import WireCrimpLogin
     from models.wire_label_crimp import WireLabelCrimp

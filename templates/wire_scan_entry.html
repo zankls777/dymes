@@ -198,7 +198,7 @@
                                     </button>
                                     {% endif %}
                                     <button class="btn btn-outline-danger btn-sm" id="clearPendingBtn" type="button"
-                                            title="清空所有未保存的扫描数据（含本地缓存）">
+                                            title="清空所有未保存的扫描数据（含服务端草稿）">
                                         <i class="fa fa-trash me-1"></i>一键清除
                                     </button>
                                 </div>
@@ -361,93 +361,172 @@
             let circuitTimer = null; // 回路号自动回车定时器
             let machineTimer = null; // 号机自动回车定时器
 
-            // ---------- 待保存数据本地缓存（localStorage，2小时滑动过期） ----------
-            // 扫描后未保存的数据持续缓存在浏览器本地，页面刷新/意外关闭后可恢复；
-            // 每次变更刷新时间戳（滑动过期），持续2小时无变更自动清除；支持一键清除。
-            const PENDING_CACHE_KEY = 'wire_scan_pending_cache';
-            const PENDING_CACHE_TTL = 2 * 60 * 60 * 1000; // 2小时（毫秒）
+            // ---------- 待保存数据服务端草稿（落库临时保存，2小时滑动过期） ----------
+            // 扫描后未保存的数据同步到服务端草稿表（按用户唯一一条），
+            // 换设备/换浏览器登录后可恢复继续编辑；每次变更滑动续期2小时。
+            const PENDING_DRAFT_URL = '/wire/scan_entry/draft';
+            let _draftReady = false;      // 草稿加载完成前禁止回写，避免空清单覆盖服务端草稿
+            let _draftTimer = null;       // 写入防抖定时器（合并高频 render 触发的同步）
+            let _lastDraftJson = '[]';    // 最近一次已同步内容快照，内容未变则跳过请求
+            let _draftExpiresAt = 0;      // 草稿过期时间（客户端毫秒时间戳，按服务端剩余秒数换算）
+            let _draftWriteBusy = false;  // 写入进行中标志
+            let _draftDirty = false;      // 写入期间又有变更，完成后补写一次
+            let _draftForceWrite = false; // 初始化合并了新扫数据，加载完成后强制补写
+            let _draftClearRequested = false; // 写入期间收到保存/清除请求，结束后补发 DELETE
+            let _draftEpoch = 0;          // 草稿世代：保存/清除后递增，作废在途的加载响应
 
-            // 写入节流：render() 每次都会调用，而全量 JSON.stringify + localStorage 同步写入
-            // 在待保存条数较多时会明显阻塞主线程（localStorage 为同步 IO）。
-            // 这里合并到 300ms 内的最后一次写入，页面卸载前强制 flush 一次保证不丢数据。
-            let _cacheTimer = null;
-            function _writePendingCache() {
-                try {
-                    if (!pending.length) {
-                        localStorage.removeItem(PENDING_CACHE_KEY);
-                    } else {
-                        localStorage.setItem(PENDING_CACHE_KEY, JSON.stringify({
-                            items: pending, ts: Date.now()
-                        }));
-                    }
-                } catch (e) { /* 本地存储不可用时静默降级，不影响正常扫描 */ }
+            // 规范化快照：字段顺序固定，保证同一份清单每次序列化结果一致（用于变更比较）
+            function _pendingSnapshotJson() {
+                return JSON.stringify(pending.map(function(p) {
+                    return {
+                        tmpId: String(p.tmpId || ''),
+                        lot_no: String(p.lot_no || ''),
+                        circuit_no: String(p.circuit_no || ''),
+                        machine_no: String(p.machine_no || ''),
+                        wire_qty: parseInt(p.wire_qty, 10) || 0,
+                        scan_at: String(p.scan_at || ''),
+                        created_by_name: String(p.created_by_name || '')
+                    };
+                }));
+            }
+
+            // 统一请求封装：keepalive 让页面关闭时的最后一次写入尽量送达；
+            // 请求体超过约64KB时 keepalive 会抛错，自动退回普通请求
+            async function _draftRequest(method, body) {
+                const headers = { 'X-CSRFToken': CSRF };
+                const opts = { method: method, headers: headers };
+                if (body !== undefined) {
+                    headers['Content-Type'] = 'application/json';
+                    opts.body = body;
+                    opts.keepalive = body.length < 60000;
+                }
+                const resp = await fetch(PENDING_DRAFT_URL, opts);
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                return resp.json();
+            }
+
+            // 同步待保存清单到服务端草稿：空清单等价删除草稿
+            function _writePendingDraft() {
+                if (!_draftReady) return; // 草稿未加载完成，禁止回写
+                const snapshot = _pendingSnapshotJson();
+                if (snapshot === _lastDraftJson) return; // 内容未变化，跳过请求
+                if (_draftWriteBusy) { _draftDirty = true; return; } // 写入中，标记补写
+                _draftWriteBusy = true;
+                const isEmpty = !pending.length;
+                _draftRequest(isEmpty ? 'DELETE' : 'POST',
+                              isEmpty ? undefined : JSON.stringify({ items: pending }))
+                    .then(function(res) {
+                        _lastDraftJson = snapshot;
+                        _draftExpiresAt = (res && res.remaining_seconds)
+                            ? Date.now() + res.remaining_seconds * 1000 : 0;
+                    })
+                    .catch(function() {
+                        // 网络异常静默降级：下次变更或页面隐藏时会再次尝试
+                    })
+                    .finally(function() {
+                        _draftWriteBusy = false;
+                        if (_draftClearRequested) {
+                            // 写入期间发生过保存/清除：补发删除，避免旧清单在服务端复活
+                            _draftClearRequested = false;
+                            _draftDirty = false;
+                            clearPendingCache();
+                            return;
+                        }
+                        if (_draftDirty) { _draftDirty = false; _writePendingDraft(); }
+                    });
             }
 
             function savePendingCache() {
-                if (_cacheTimer) return; // 已有待执行的写入，合并即可
-                _cacheTimer = setTimeout(function() {
-                    _cacheTimer = null;
-                    _writePendingCache();
-                }, 300);
+                if (!_draftReady) return;
+                if (_draftTimer) return; // 已有待执行的写入，合并即可
+                _draftTimer = setTimeout(function() {
+                    _draftTimer = null;
+                    _writePendingDraft();
+                }, 800);
             }
 
             function flushPendingCache() {
-                if (_cacheTimer) { clearTimeout(_cacheTimer); _cacheTimer = null; }
-                _writePendingCache();
+                if (_draftTimer) { clearTimeout(_draftTimer); _draftTimer = null; }
+                _writePendingDraft();
             }
-            // 页面进入 hidden（关页/刷新/跳转）时立即落盘，避免节流窗口内丢失；
+            // 页面进入 hidden（关页/刷新/跳转）时立即同步，避免防抖窗口内丢失；
             // 用 visibilitychange 代替 beforeunload，避免禁用 bfcache
             document.addEventListener('visibilitychange', function() {
                 if (document.visibilityState === 'hidden') flushPendingCache();
             });
 
-            function loadPendingCache() {
+            // 从服务端恢复当前用户的未保存清单（任意设备登录均可续编）
+            async function loadPendingCache() {
+                const epoch = _draftEpoch; // 记录发起时世代：响应回来若已保存/清除则丢弃
                 try {
-                    const raw = localStorage.getItem(PENDING_CACHE_KEY);
-                    if (!raw) return;
-                    const data = JSON.parse(raw);
-                    if (!data || !Array.isArray(data.items) || !data.items.length) {
-                        localStorage.removeItem(PENDING_CACHE_KEY);
-                        return;
+                    const resp = await fetch(PENDING_DRAFT_URL, { headers: { 'X-CSRFToken': CSRF } });
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    const data = await resp.json();
+                    if (epoch !== _draftEpoch) return; // 期间已保存/清除，忽略过期响应
+                    if (data && data.success && Array.isArray(data.items) && data.items.length) {
+                        // 草稿返回前用户可能已开始扫描：追加合并，避免覆盖新扫数据
+                        const merged = pending.length > 0;
+                        data.items.forEach(function(it) {
+                            pending.push(it || {});
+                        });
+                        // 对齐 tmpSeq，并为缺失/非法 tmpId 的条目补发，避免 DOM id 冲突
+                        pending.forEach(function(p) {
+                            const m = String(p.tmpId || '').match(/^p(\d+)$/);
+                            if (m) tmpSeq = Math.max(tmpSeq, parseInt(m[1], 10));
+                        });
+                        pending.forEach(function(p) {
+                            if (!/^p\d+$/.test(String(p.tmpId || ''))) p.tmpId = 'p' + (++tmpSeq);
+                        });
+                        render(searchInput.value);
+                        const remainMin = Math.max(1, Math.round((data.remaining_seconds || 0) / 60));
+                        showResult(true, `已恢复未保存的 <b>${data.items.length}</b> 条扫描数据（服务端临时保存2小时有效，剩余约 ${remainMin} 分钟，可点「一键清除」放弃）`);
+                        _draftExpiresAt = Date.now() + (data.remaining_seconds || 0) * 1000;
+                        if (merged) {
+                            _draftForceWrite = true; // 合并了新扫数据：加载完成后强制写回
+                            _draftExpiresAt = 0;
+                        }
+                    } else {
+                        _draftExpiresAt = 0;
                     }
-                    if (Date.now() - (data.ts || 0) >= PENDING_CACHE_TTL) {
-                        // 缓存超过2小时未变更：自动清除
-                        localStorage.removeItem(PENDING_CACHE_KEY);
-                        showResult(false, '未保存的扫描数据已超过2小时，缓存已自动清除');
-                        return;
-                    }
-                    pending = data.items;
-                    // 对齐 tmpSeq，避免恢复后新增数据 tmpId 冲突
-                    pending.forEach(p => {
-                        const m = String(p.tmpId || '').match(/^p(\d+)$/);
-                        if (m) tmpSeq = Math.max(tmpSeq, parseInt(m[1], 10));
-                    });
-                    render(searchInput.value);
-                    const remainMin = Math.max(1, Math.round((PENDING_CACHE_TTL - (Date.now() - (data.ts || 0))) / 60000));
-                    showResult(true, `已恢复上次未保存的 <b>${pending.length}</b> 条扫描数据（本地缓存2小时有效，剩余约 ${remainMin} 分钟，可点「一键清除」放弃）`);
+                    // 记录基线快照：后续 render 触发同步时内容未变即跳过
+                    _lastDraftJson = _pendingSnapshotJson();
                 } catch (e) {
-                    try { localStorage.removeItem(PENDING_CACHE_KEY); } catch (_) {}
+                    // 草稿读取失败：保持空清单继续可用，后续变更会重新写入
+                } finally {
+                    _draftReady = true;
+                    // 合并场景：清空基线快照，确保下面的补写一定发出
+                    if (_draftForceWrite) { _draftForceWrite = false; _lastDraftJson = ''; }
+                    _writePendingDraft(); // 初始化期间若有本地新增（合并场景），立即补写
                 }
             }
 
+            // 删除服务端草稿（正式保存成功 / 一键清除时调用）
             function clearPendingCache() {
-                try { localStorage.removeItem(PENDING_CACHE_KEY); } catch (_) {}
+                if (_draftTimer) { clearTimeout(_draftTimer); _draftTimer = null; }
+                _draftExpiresAt = 0;
+                _lastDraftJson = '[]';
+                _draftEpoch++;      // 作废在途的 GET 响应，防止清除后被旧草稿回填
+                _draftDirty = false;
+                if (_draftWriteBusy) { _draftClearRequested = true; return; } // 等在途写入结束后再删
+                _draftWriteBusy = true;
+                _draftRequest('DELETE').catch(function() {
+                    // 删除失败静默：服务端草稿2小时后自然过期
+                }).finally(function() {
+                    _draftWriteBusy = false;
+                    if (_draftDirty) { _draftDirty = false; _writePendingDraft(); }
+                });
             }
 
-            // 每60秒巡检一次：缓存超过2小时未变更则清空清单
+            // 每60秒巡检一次：按服务端返回的过期时间判断，避免 GET 轮询与本地新增产生竞态
             setInterval(function() {
-                if (!pending.length) return;
-                try {
-                    const raw = localStorage.getItem(PENDING_CACHE_KEY);
-                    if (!raw) return;
-                    const data = JSON.parse(raw);
-                    if (Date.now() - (data.ts || 0) >= PENDING_CACHE_TTL) {
-                        pending = [];
-                        clearPendingCache();
-                        render(searchInput.value);
-                        showResult(false, '未保存的扫描数据已超过2小时，已自动清除');
-                    }
-                } catch (e) {}
+                if (!pending.length || !_draftExpiresAt) return;
+                if (Date.now() >= _draftExpiresAt) {
+                    pending = [];
+                    _draftExpiresAt = 0;
+                    _lastDraftJson = '[]';
+                    render(searchInput.value);
+                    showResult(false, '未保存的扫描数据已超过2小时，草稿已自动清除');
+                }
             }, 60000);
 
             // ---------- 数据加载 ----------
@@ -663,7 +742,7 @@
                 pendingBadge.textContent = `待保存 ${pending.length} 条`;
                 pendingBadge.classList.toggle('d-none', !pending.length);
                 saveAllBtn.disabled = !pending.length;
-                // 待保存清单同步到本地缓存（刷新/关页后可恢复）
+                // 待保存清单同步到服务端草稿（换设备登录后可恢复）
                 savePendingCache();
             }
 
@@ -1289,6 +1368,7 @@
                     const saved = await batchSaveAll(saveItems);
                     const savedLots = Array.from(new Set(saveItems.map(p => p.lot_no)));
                     pending = [];
+                    clearPendingCache();       // 正式保存成功：删除服务端草稿
                     render(searchInput.value); // 清单立即清空（显示「清单已清空」空态）
                     await loadData();          // 刷新资料缓存
                     // 资料拉取自查：明确提示每个 LOT 缺少的登录信息（品番 / 京信EO），引导去对应页面补录
@@ -1470,7 +1550,7 @@
                 }, 200);
             });
 
-            // 一键清除：清空待保存清单及本地缓存
+            // 一键清除：清空待保存清单及服务端草稿
             document.getElementById('clearPendingBtn').addEventListener('click', function() {
                 if (!pending.length) {
                     showResult(false, '当前没有未保存的扫描数据');
