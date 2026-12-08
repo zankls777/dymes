@@ -80,6 +80,12 @@ _SKIP_TOP = {
 _SKIP_FILES = {'.secret_key', 'server.log', 'debug.log', '.DS_Store'}
 # 覆盖前备份已存在源码文件的容量上限（超出后仅覆盖不再备份）
 _BACKUP_LIMIT = 50 * 1024 * 1024
+# 更新后需要清理「源中已删除文件」的托管目录（只含代码 / 模板 / 静态资源）
+# 说明：git merge 只能删除已跟踪文件，早期用部署包覆盖产生、从未入库的旧模板
+# 属于未跟踪文件，必须按目录镜像关系单独清理，否则废弃页面会一直残留。
+_STALE_DIRS = ('templates', 'static', 'models', 'utils', 'migrations', 'security')
+# 清理时始终保留的运行数据子目录（相对项目根，posix 形式）
+_STALE_KEEP = ('static/uploads',)
 
 HISTORY_FILE = os.path.join(APP_ROOT, 'instance', 'update_history.json')
 CONFIG_FILE = os.path.join(APP_ROOT, 'instance', 'update_config.json')
@@ -668,6 +674,128 @@ def _check_archive():
     }
 
 
+# ---------------------------------------------------------------- 清理旧文件
+def _stale_keep(rel):
+    """判断相对路径是否属于必须保留的运行数据（如上传文件）。"""
+    return any(rel == keep or rel.startswith(keep + '/') for keep in _STALE_KEEP)
+
+
+def _iter_managed_files():
+    """遍历托管目录下的现有文件，返回相对项目根的 posix 路径集合。"""
+    result = set()
+    for top in _STALE_DIRS:
+        base = os.path.join(APP_ROOT, top)
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            # 跳过字节码缓存目录，避免无意义的删除与备份
+            dirnames[:] = [d for d in dirnames if d != '__pycache__']
+            for name in filenames:
+                if name.endswith(('.pyc', '.pyo')):
+                    continue
+                rel = os.path.relpath(os.path.join(dirpath, name), APP_ROOT)
+                rel = rel.replace('\\', '/')
+                if _stale_keep(rel):
+                    continue
+                result.add(rel)
+    return result
+
+
+def _prune_empty_dirs(path):
+    """删除文件后自下而上清理空目录，不越过项目根目录。"""
+    root = os.path.realpath(APP_ROOT)
+    current = os.path.realpath(os.path.dirname(path))
+    while current != root and current.startswith(root + os.sep):
+        try:
+            os.rmdir(current)  # 目录非空时抛 OSError，正好停止上溯
+        except OSError:
+            break
+        current = os.path.dirname(current)
+
+
+def _remove_paths(rels, stamp, progress=None, base=90, span=4):
+    """备份后删除指定旧文件，返回删除统计（失败项不抛出，交由调用方汇总）。"""
+    report = progress or (lambda *args, **kwargs: None)
+    backup_dir = os.path.join(APP_ROOT, 'backups', f'auto_update_{stamp}', 'removed')
+    removed, failed, errors = [], [], []
+    backup_bytes = 0
+    total = len(rels) or 1
+    for idx, rel in enumerate(rels, 1):
+        dst = os.path.join(APP_ROOT, *rel.split('/'))
+        try:
+            if not os.path.isfile(dst):
+                continue
+            # 删除前备份，便于更新异常时回退
+            if backup_bytes < _BACKUP_LIMIT:
+                backup_path = os.path.join(backup_dir, *rel.split('/'))
+                os.makedirs(os.path.dirname(backup_path), exist_ok=True)
+                shutil.copy2(dst, backup_path)
+                backup_bytes += os.path.getsize(dst)
+            os.remove(dst)
+            _prune_empty_dirs(dst)
+            removed.append(rel)
+        except Exception as exc:
+            failed.append(rel)
+            if len(errors) < 10:
+                errors.append(f'{rel}: {exc}')
+        if idx % 5 == 0 or idx == total:
+            report('apply', base + int(span * idx / total),
+                   f'正在清理旧文件 {idx}/{total}')
+    return {'removed': removed[:300], 'removed_count': len(removed),
+            'remove_failed': failed, 'remove_errors': errors,
+            'removed_backup': backup_dir if backup_bytes else ''}
+
+
+def _remove_stale_files(source_files, stamp, progress=None, base=90, span=4):
+    """删除目标目录中「源仓库已不存在」的文件（仅限托管目录）。"""
+    stale = sorted(_iter_managed_files() - set(source_files))
+    if not stale:
+        return {'removed': [], 'removed_count': 0, 'remove_failed': [],
+                'remove_errors': [], 'removed_backup': ''}
+    return _remove_paths(stale, stamp, progress=progress, base=base, span=span)
+
+
+def _cleanup_git_stale(stamp, progress=None, base=88, span=4):
+    """Git 模式清理：删除托管目录内「未跟踪且未被忽略」的残留文件。
+
+    git merge 只删除已跟踪文件；历史上通过部署包覆盖产生、从未入库的旧模板
+    属于未跟踪文件，需要在这里单独清理。--exclude-standard 保证被 .gitignore
+    忽略的运行数据（static/uploads、离线依赖包）不受影响。
+    """
+    empty = {'removed': [], 'removed_count': 0, 'remove_failed': [],
+             'remove_errors': [], 'removed_backup': ''}
+    try:
+        out = _git(['ls-files', '--others', '--exclude-standard', '-z', '--']
+                   + list(_STALE_DIRS), timeout=60)
+    except Exception:
+        # 清理失败不影响更新本身，下次更新会再次尝试
+        return empty
+    rels = []
+    for rel in out.split('\0'):
+        rel = rel.strip().replace('\\', '/')
+        if not rel or '__pycache__' in rel.split('/'):
+            continue
+        if rel.endswith(('.pyc', '.pyo')) or _stale_keep(rel):
+            continue
+        rels.append(rel)
+    if not rels:
+        return empty
+    return _remove_paths(sorted(set(rels)), stamp,
+                         progress=progress, base=base, span=span)
+
+
+def _cleanup_note(stats):
+    """把清理结果拼成消息后缀（供前端提示与更新历史展示）。"""
+    count = stats.get('removed_count') or 0
+    failed = len(stats.get('remove_failed') or [])
+    note = ''
+    if count:
+        note += f'，清理旧文件 {count} 个'
+    if failed:
+        note += f'，{failed} 个旧文件清理失败'
+    return note
+
+
 # ---------------------------------------------------------------- 执行更新
 def perform_update(progress=None):
     """执行更新（Git 快进合并 或 压缩包覆盖），返回更新结果；不负责重启。
@@ -694,14 +822,18 @@ def perform_update(progress=None):
 
 def _update_git(progress=None):
     report = progress or (lambda *args, **kwargs: None)
+    stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     before = _git(['rev-parse', 'HEAD'])
     report('download', 25, '正在从远端拉取最新代码...')
     used_url, remote = _git_fetch_any(timeout=180)
     if before == remote:
-        report('apply', 90, '当前已是最新版本')
+        # 已是最新也要清理：让老版本残留（未入库的旧模板）在一次点击内被处理
+        report('apply', 88, '当前已是最新版本，正在清理历史残留文件...')
+        cleaned = _cleanup_git_stale(stamp, progress=report, base=90, span=4)
         return {'updated': False, 'from': before, 'to': before, 'file_count': 0,
                 'files': [], 'source': used_url,
-                'message': '当前已是最新版本，无需更新'}
+                'message': '当前已是最新版本，无需更新' + _cleanup_note(cleaned),
+                **cleaned}
     report('apply', 60, '正在快进合并本地代码...')
     try:
         _git(['merge', '--ff-only', 'FETCH_HEAD'], timeout=120)
@@ -709,10 +841,13 @@ def _update_git(progress=None):
         raise RuntimeError(f'自动合并失败（可能存在本地修改或分支冲突）：{exc}')
     after = _git(['rev-parse', 'HEAD'])
     changed = [line for line in _git(['diff', '--name-only', before, after]).splitlines() if line]
-    report('apply', 90, f'代码合并完成，共 {len(changed)} 个文件变更')
+    report('apply', 88, '正在清理源中已删除的旧文件...')
+    cleaned = _cleanup_git_stale(stamp, progress=report, base=90, span=4)
+    report('apply', 95, f'代码合并完成，共 {len(changed)} 个文件变更')
     return {'updated': True, 'from': before, 'to': after,
             'file_count': len(changed), 'files': changed[:300], 'source': used_url,
-            'message': f'更新成功，共 {len(changed)} 个文件变更'}
+            'message': f'更新成功，共 {len(changed)} 个文件变更' + _cleanup_note(cleaned),
+            **cleaned}
 
 
 def _download(url, dest, timeout=180, progress=None, base=10, span=45):
@@ -808,8 +943,12 @@ def _overlay_source(src_root, stamp, progress=None, base=70, span=20):
         if idx % 5 == 0 or idx == total:
             report('apply', base + int(span * idx / total),
                    f'正在替换文件 {idx}/{total}')
-    return {'copied': copied, 'skipped': skipped, 'failed': failed,
-            'errors': errors, 'backup_dir': backup_dir if backup_bytes else ''}
+    stats = {'copied': copied, 'skipped': skipped, 'failed': failed,
+             'errors': errors, 'backup_dir': backup_dir if backup_bytes else ''}
+    # 覆盖只能新增/更新文件：源仓库中已删除的旧文件（如废弃模板）需单独清理
+    stats.update(_remove_stale_files({rel for _, rel in plan}, stamp,
+                                     progress=report, base=base + span, span=4))
+    return stats
 
 
 def _git_clone(url, dest, timeout=300):
@@ -935,9 +1074,14 @@ def _archive_result(before, stats, commit, source):
         msg += '；未能确认版本号，下次检查将按提交时间比对'
     if stats['failed']:
         msg += f"，{stats['failed']} 个文件写入失败（可能被占用）"
+    msg += _cleanup_note(stats)
     return {'updated': True, 'from': before, 'commit': commit,
             'file_count': stats['copied'], 'failed': stats['failed'],
             'errors': stats['errors'], 'backup_dir': stats['backup_dir'],
+            'removed': stats.get('removed', []),
+            'removed_count': stats.get('removed_count', 0),
+            'remove_failed': stats.get('remove_failed', []),
+            'removed_backup': stats.get('removed_backup', ''),
             'source': source, 'platform': platform, 'message': msg}
 
 
