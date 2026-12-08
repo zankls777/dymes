@@ -1164,11 +1164,14 @@
                         </div>
                     </div>` : '';
 
+                const duplicateNotes = [];
+                if (data.updated_count) duplicateNotes.push(`补齐旧记录 ${data.updated_count}`);
+                if (data.skipped_no_lot) duplicateNotes.push(`缺LOT ${data.skipped_no_lot}`);
                 resultOverlayBody.innerHTML = `
                     <div class="text-center mb-4">
                         <div class="result-success-icon"><i class="fa fa-check"></i></div>
                         <h4 class="text-success mb-1">Excel 导入完成</h4>
-                        <div class="text-muted">文件共 ${data.total} 行，成功登录 <b class="text-dark">${data.imported_count}</b> 条 LOT，可下载 Excel 核实</div>
+                        <div class="text-muted">文件共 ${data.total} 行，成功登录 <b class="text-dark">${data.imported_count}</b> 条 LOT${data.updated_count ? `，补齐旧记录 <b class="text-dark">${data.updated_count}</b> 条` : ''}，可下载 Excel 核实</div>
                     </div>
                     <div class="row g-3 justify-content-center">
                         <div class="col-6 col-md-3">
@@ -1184,7 +1187,7 @@
                         <div class="col-6 col-md-3">
                             <div class="card stat-card bg-stat-dup"><div class="card-body text-center py-3">
                                 <div class="stat-num">${data.duplicate_count + data.skipped_no_lot}</div>
-                                <div class="stat-label">重复/缺号跳过${data.skipped_no_lot ? '（缺LOT ' + data.skipped_no_lot + '）' : ''}</div>
+                                <div class="stat-label">重复/缺号${duplicateNotes.length ? '（' + duplicateNotes.join('，') + '）' : ''}</div>
                             </div></div>
                         </div>
                         <div class="col-6 col-md-3">

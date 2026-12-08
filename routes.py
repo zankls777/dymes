@@ -5060,12 +5060,12 @@ def wire_lot_login_upload():
         if not rows:
             return jsonify({'success': False, 'error': '文件中没有有效数据行'}), 400
 
-        # 批量查重（一次查询）
+        # 批量查重（一次查询）；保留已有记录对象，重复上传时可补齐历史空字段
         lot_nos = [r['lot_no'] for r in rows if r.get('lot_no')]
-        existing = set()
+        existing_records = {}
         if lot_nos:
             try:
-                existing = {r[0] for r in db.session.query(LotLoginInfo.lot_no).filter(
+                existing_records = {rec.lot_no: rec for rec in LotLoginInfo.query.filter(
                     LotLoginInfo.lot_no.in_(lot_nos)).all()}
             except Exception as e:
                 logger.debug('操作异常已降级处理: %s', e)
@@ -5073,7 +5073,9 @@ def wire_lot_login_upload():
         imported = 0
         duplicates = 0
         skipped_no_lot = 0
+        updated_lot_nos = set()
         errors = []
+        seen_lot_nos = set(existing_records)
         to_import = []  # 待入库行（已去重、已跳过缺 LOT 号）
         user_id = session.get('user_id')
         for idx, r in enumerate(rows, start=2):  # 从第2行开始计数（第1行为表头）
@@ -5081,10 +5083,25 @@ def wire_lot_login_upload():
             if not lot_no:
                 skipped_no_lot += 1
                 continue
-            if lot_no in existing:
+            if lot_no in seen_lot_nos:
                 duplicates += 1
+                rec = existing_records.get(lot_no)
+                if rec is not None:
+                    changed = False
+                    # 只补空值，不覆盖人工登记或此前已确认的内容
+                    for field in ('vehicle_type', 'item_name', 'part_no', 'jx_eo'):
+                        value = r.get(field)
+                        if value not in (None, '') and not getattr(rec, field):
+                            setattr(rec, field, value)
+                            changed = True
+                    new_quantity = r.get('quantity')
+                    if new_quantity is not None and not rec.quantity and rec.quantity != new_quantity:
+                        rec.quantity = new_quantity
+                        changed = True
+                    if changed:
+                        updated_lot_nos.add(lot_no)
                 continue
-            existing.add(lot_no)
+            seen_lot_nos.add(lot_no)
             to_import.append(r)
             db.session.add(LotLoginInfo(
                 vehicle_type=r.get('vehicle_type'),
@@ -5128,6 +5145,7 @@ def wire_lot_login_upload():
             'imported_count': imported,
             'imported_lot_nos': [r.get('lot_no') for r in to_import],
             'duplicate_count': duplicates,
+            'updated_count': len(updated_lot_nos),
             'skipped_no_lot': skipped_no_lot,
             'errors': errors,
             'missing_columns': missing_columns,
