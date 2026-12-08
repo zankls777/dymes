@@ -40,6 +40,27 @@
         .step-chip.done .step-no { border-color: #198754; }
         .step-chip.error { border-color: #dc3545; color: #dc3545; background: #fff5f5; }
         .step-chip.error .step-no { border-color: #dc3545; }
+        /* App 发布管理：键值网格、上传进度与历史包表格 */
+        .au-kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 18px; }
+        .au-kv-item { min-width: 0; }
+        .au-kv-label { display: block; font-size: .72rem; color: #94a3b8; margin-bottom: 2px; }
+        .au-kv-value { font-size: .86rem; color: #1f2937; word-break: break-all; }
+        .au-mono { font-family: Consolas, Menlo, monospace; font-size: .78rem; }
+        .au-notes { margin-top: 14px; padding: 10px 12px; background: #f8fafc; border-radius: 8px;
+            font-size: .82rem; color: #475569; white-space: pre-wrap; }
+        .au-form-row { margin-bottom: 12px; }
+        .au-form-row label { font-size: .82rem; font-weight: 600; color: #475569; margin-bottom: 4px; }
+        .au-hint { font-size: .74rem; color: #94a3b8; margin-top: 4px; }
+        .au-progress { height: 8px; border-radius: 999px; background: #eef2f7; overflow: hidden; margin-top: 10px; }
+        .au-progress-bar { height: 100%; width: 0; background: #0d6efd; transition: width .2s; }
+        .au-status { min-height: 20px; margin-top: 8px; font-size: .8rem; }
+        .au-status.ok { color: #15803d; }
+        .au-status.err { color: #b91c1c; }
+        .au-badge { display: inline-block; padding: 1px 8px; border-radius: 999px;
+            background: #e8f7ee; color: #15803d; font-size: .72rem; }
+        .au-table { font-size: .82rem; }
+        .au-table th { font-size: .76rem; color: #64748b; font-weight: 600; white-space: nowrap; }
+        .au-table td { vertical-align: middle; }
     </style>
 </head>
 <body>
@@ -198,6 +219,124 @@
                     加速源会拼接到 GitHub 原始地址前（如 https://gh-proxy.com/https://github.com/...），失败自动回退直连与 Gitee，可随时更换。
                 </div>
                 <div class="small mt-2" id="accelState"></div>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if can_manage_app %}
+        <div class="card mb-3">
+            <div class="card-header bg-secondary text-white py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <h6 class="mb-0 small"><i class="fa fa-android me-2"></i>App 发布管理</h6>
+                <a class="btn btn-sm btn-light py-0 px-2" href="{{ url_for('app_update.app_version') }}"
+                   target="_blank" rel="noopener" title="查看版本接口">
+                    <i class="fa fa-eye"></i> 版本接口
+                </a>
+            </div>
+            <div class="card-body py-3">
+                <h6 class="small fw-bold mb-2">
+                    <i class="fa fa-check-circle me-1 text-success"></i>当前发布版本
+                    {% if app_current %}<span class="au-badge">生效中</span>{% endif %}
+                </h6>
+                {% if app_current %}
+                <div class="au-kv">
+                    <div class="au-kv-item"><span class="au-kv-label">版本名</span><span class="au-kv-value">{{ app_current.version_name }}</span></div>
+                    <div class="au-kv-item"><span class="au-kv-label">versionCode</span><span class="au-kv-value">{{ app_current.version_code }}</span></div>
+                    <div class="au-kv-item"><span class="au-kv-label">文件大小</span><span class="au-kv-value">{{ '%.1f'|format(app_current.size / 1048576) }} MB</span></div>
+                    <div class="au-kv-item"><span class="au-kv-label">上传时间</span><span class="au-kv-value">{{ app_current.mtime_text }}</span></div>
+                    <div class="au-kv-item" style="grid-column: 1 / -1;">
+                        <span class="au-kv-label">文件名</span>
+                        <span class="au-kv-value au-mono">{{ app_current.file }}
+                            <a href="{{ url_for('app_update.app_download', filename=app_current.file) }}" class="ms-2">下载</a>
+                        </span>
+                    </div>
+                    <div class="au-kv-item" style="grid-column: 1 / -1;">
+                        <span class="au-kv-label">MD5</span><span class="au-kv-value au-mono">{{ app_current.md5 }}</span>
+                    </div>
+                </div>
+                {% if app_meta.get('notes') %}
+                <div class="au-notes"><strong>更新说明：</strong>{{ app_meta.get('notes') }}</div>
+                {% endif %}
+                {% if app_meta.get('force') %}
+                <div class="au-hint" style="color:#b45309;">强制更新已开启{% if app_meta.get('minVersionCode') %}，低于 versionCode {{ app_meta.get('minVersionCode') }} 的客户端必须升级{% endif %}。</div>
+                {% endif %}
+                {% else %}
+                <div class="text-muted small">暂无发布包，上传第一个 APK 后自动生效。</div>
+                {% endif %}
+
+                <hr class="my-3">
+
+                <h6 class="small fw-bold mb-2">
+                    <i class="fa fa-cloud-upload me-1 text-primary"></i>上传新版本
+                    <span class="au-hint fw-normal">单个文件上限 {{ app_max_mb }} MB</span>
+                </h6>
+                <form id="uploadForm">
+                    <div class="au-form-row">
+                        <label for="apkFile">APK 文件</label>
+                        <input type="file" class="form-control form-control-sm" id="apkFile" name="file" accept=".apk" required>
+                        <div class="au-hint">选择开发机编译签名的 .apk；上传后自动解析包名与版本号，并按 BOM3-PDA-版本号.apk 命名。</div>
+                    </div>
+                    <div class="au-form-row">
+                        <label for="apkNotes">更新说明</label>
+                        <textarea class="form-control form-control-sm" id="apkNotes" name="notes" rows="2"
+                                  placeholder="例如：修复扫描录入偶发失败；新增补线返回确认"></textarea>
+                    </div>
+                    <div class="row">
+                        <div class="col-sm-6 au-form-row">
+                            <label for="apkMinVersion">最低可用 versionCode（0 表示不限制）</label>
+                            <input type="number" class="form-control form-control-sm" id="apkMinVersion"
+                                   name="minVersionCode" min="0" value="0">
+                        </div>
+                        <div class="col-sm-6 au-form-row d-flex align-items-end">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="apkForce" name="force" value="1">
+                                <label class="form-check-label small" for="apkForce">强制更新（客户端必须升级后才能使用）</label>
+                            </div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm" id="uploadBtn">
+                        <i class="fa fa-upload me-1"></i>上传并发布
+                    </button>
+                    <div class="au-progress"><div class="au-progress-bar" id="uploadProgress"></div></div>
+                    <div class="au-status" id="uploadStatus"></div>
+                </form>
+
+                <hr class="my-3">
+
+                <h6 class="small fw-bold mb-2">
+                    <i class="fa fa-archive me-1 text-secondary"></i>历史包
+                    <span class="au-hint fw-normal">旧版本保留用于回滚，客户端始终只拉取 versionCode 最大的包</span>
+                </h6>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover au-table mb-0">
+                        <thead>
+                        <tr>
+                            <th>文件名</th>
+                            <th>版本名</th>
+                            <th>versionCode</th>
+                            <th>大小</th>
+                            <th>上传时间</th>
+                            <th>状态</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                        <tbody>
+                        {% for item in app_packages %}
+                        <tr>
+                            <td class="au-mono">{{ item.file }}</td>
+                            <td>{{ item.version_name }}</td>
+                            <td>{{ item.version_code }}</td>
+                            <td>{{ '%.1f'|format(item.size / 1048576) }} MB</td>
+                            <td>{{ item.mtime_text }}</td>
+                            <td>{% if app_current and item.file == app_current.file %}<span class="au-badge">当前发布</span>{% endif %}</td>
+                            <td><a href="{{ url_for('app_update.app_download', filename=item.file) }}">下载</a></td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="7" class="text-center text-muted py-3">暂无安装包</td></tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <div class="au-hint mt-2">存储目录：<span class="au-mono">{{ app_update_dir }}</span></div>
             </div>
         </div>
         {% endif %}
@@ -700,5 +839,77 @@
         loadHistory();
     })();
     </script>
+
+    {% if can_manage_app %}
+    <script>
+    (function () {
+        // 上传走 XHR，便于展示进度；CSRF 令牌从 meta 读取，随请求头提交
+        var form = document.getElementById('uploadForm');
+        if (!form) return;
+        var fileInput = document.getElementById('apkFile');
+        var btn = document.getElementById('uploadBtn');
+        var bar = document.getElementById('uploadProgress');
+        var status = document.getElementById('uploadStatus');
+        var token = document.querySelector('meta[name="csrf-token"]').content;
+
+        function setStatus(text, ok) {
+            status.textContent = text || '';
+            status.className = 'au-status' + (text ? (ok ? ' ok' : ' err') : '');
+        }
+
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            var file = fileInput.files && fileInput.files[0];
+            if (!file) {
+                setStatus('请先选择 APK 文件', false);
+                return;
+            }
+
+            var data = new FormData();
+            data.append('file', file);
+            data.append('notes', document.getElementById('apkNotes').value);
+            data.append('minVersionCode', document.getElementById('apkMinVersion').value || '0');
+            if (document.getElementById('apkForce').checked) {
+                data.append('force', '1');
+            }
+
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', '{{ url_for("app_update.app_upload") }}');
+            xhr.setRequestHeader('X-CSRFToken', token);
+
+            btn.disabled = true;
+            bar.style.width = '0';
+            setStatus('上传中...', true);
+
+            xhr.upload.onprogress = function (e) {
+                if (e.lengthComputable) {
+                    bar.style.width = Math.round(e.loaded / e.total * 100) + '%';
+                }
+            };
+
+            xhr.onload = function () {
+                btn.disabled = false;
+                var res = {};
+                try { res = JSON.parse(xhr.responseText || '{}'); } catch (err) { res = {}; }
+                if (xhr.status === 200 && res.success) {
+                    bar.style.width = '100%';
+                    setStatus(res.message || '上传成功', true);
+                    // 稍等片刻让用户看到提示，再刷新展示最新版本
+                    setTimeout(function () { location.reload(); }, 800);
+                } else {
+                    setStatus(res.error || ('上传失败（HTTP ' + xhr.status + '）'), false);
+                }
+            };
+
+            xhr.onerror = function () {
+                btn.disabled = false;
+                setStatus('网络异常，上传失败', false);
+            };
+
+            xhr.send(data);
+        });
+    })();
+    </script>
+    {% endif %}
 </body>
 </html>

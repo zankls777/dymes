@@ -74,6 +74,11 @@ class AppApiTestBase(unittest.TestCase):
         def login():
             return 'login'
 
+        # App 发布管理已并入关于页，旧入口重定向需要 main.about 端点存在
+        @login_bp.route('/about')
+        def about():
+            return 'about'
+
         app.register_blueprint(login_bp)
         app.register_blueprint(app_update_bp)
         self.app = app
@@ -180,6 +185,13 @@ class AppUploadTest(AppApiTestBase):
         resp = self.client.get('/app/update_manage')
         self.assertEqual(resp.status_code, 302)
         self.assertIn('/login', resp.headers['Location'])
+
+    def test_manage_page_redirects_admin_to_about(self):
+        """旧入口对管理员直接跳转到关于页，App 发布区块已内嵌其中。"""
+        self._login(admin=True)
+        resp = self.client.get('/app/update_manage')
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/about', resp.headers['Location'])
 
 
 class AppSystemUpdateTest(AppApiTestBase):

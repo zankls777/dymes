@@ -20,7 +20,7 @@ import time
 from urllib.parse import quote
 
 from flask import (
-    Blueprint, current_app, jsonify, redirect, render_template, request,
+    Blueprint, current_app, jsonify, redirect, request,
     send_from_directory, session, url_for,
 )
 
@@ -469,7 +469,10 @@ def app_system_update():
 
 @app_update_bp.route('/app/update_manage')
 def app_update_manage():
-    """App 更新管理页：上传 APK、填写更新说明、查看历史包与系统更新。"""
+    """旧入口兼容：App 发布管理已并入「关于」页面，这里直接跳转。
+
+    保留登录与权限校验，避免未登录用户被直接带到需要权限的页面。
+    """
     if not session.get('user_id'):
         return redirect(url_for('main.login', next=request.url))
     if not _is_system_manager():
@@ -479,29 +482,5 @@ def app_update_manage():
         except Exception:
             return '无权限访问 App 更新管理', 403
 
-    directory = _update_dir()
-    meta = _load_meta(directory)
-    current = _pick(directory, meta)
-
-    # 系统更新信息独立兜底：任一模块异常都不影响 APK 管理主流程
-    updater = _updater()
-    try:
-        system = updater.get_system_info(current_app.config)
-    except Exception as exc:
-        current_app.logger.warning('读取系统版本信息失败: %s', exc)
-        system = {}
-    try:
-        task = updater.get_update_status()
-    except Exception:
-        task = {'running': False, 'stage': 'idle', 'percent': 0}
-
-    return render_template(
-        'app_update_manage.html',
-        current=_with_time(current),
-        packages=[_with_time(item) for item in _list_packages(directory)],
-        meta=meta,
-        update_dir=directory,
-        max_mb=_max_upload_bytes() // (1024 * 1024),
-        system=system,
-        task=task,
-    )
+    # App 发布区块已内嵌到关于页，旧地址永久指向新入口
+    return redirect(url_for('main.about'))

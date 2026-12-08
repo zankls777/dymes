@@ -22242,12 +22242,49 @@ def api_label_template_delete(tid):
 @main_bp.route('/about')
 @login_required
 def about():
-    """关于页面：系统信息、版本检查与在线更新入口（更新操作仅管理员可见）。"""
+    """关于页面：系统信息、在线更新与 App 发布管理的统一入口。
+
+    权限口径：
+    - 页面本身允许「关于页面访问」或「系统管理」权限进入，后者用于承接原
+      /app/update_manage 的用户，避免合并后失去入口；
+    - App 发布区块仅系统管理员（或拥有系统管理权限的用户）可见。
+    """
     if 'user_id' not in session:
         return redirect(url_for('main.login', next=request.url))
-    if not check_permission(session['user_id'], 'can_about'):
+    user_id = session['user_id']
+    can_view_about = check_permission(user_id, 'can_about')
+    can_manage_app = bool(session.get('is_admin')) or check_permission(
+        user_id, 'can_system_management')
+    if not (can_view_about or can_manage_app):
         return forbidden_page('您没有关于页面的访问权限')
-    return render_template('about.html')
+
+    # App 发布信息：直接复用 routes_app_update 的扫描/解析逻辑，异常时降级为空
+    app_current, app_packages, app_meta = None, [], {}
+    app_update_dir, app_max_mb = '', 200
+    if can_manage_app:
+        try:
+            from routes_app_update import (
+                _update_dir, _load_meta, _pick, _list_packages,
+                _with_time, _max_upload_bytes,
+            )
+            app_update_dir = _update_dir()
+            app_meta = _load_meta(app_update_dir)
+            app_current = _with_time(_pick(app_update_dir, app_meta))
+            app_packages = [_with_time(item) for item in _list_packages(app_update_dir)]
+            app_max_mb = max(1, _max_upload_bytes() // (1024 * 1024))
+        except Exception as e:
+            current_app.logger.warning(f'读取 App 发布信息失败: {e}', exc_info=True)
+            app_current, app_packages, app_meta = None, [], {}
+
+    return render_template(
+        'about.html',
+        can_manage_app=can_manage_app,
+        app_current=app_current,
+        app_packages=app_packages,
+        app_meta=app_meta,
+        app_update_dir=app_update_dir,
+        app_max_mb=app_max_mb,
+    )
 
 
 @main_bp.route('/api/about/info')
