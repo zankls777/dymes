@@ -209,7 +209,13 @@
             if (selectAll) selectAll.checked = total > 0 && checked.length === total;
         }
 
-        // 排序：数字列按数值比较，其余按本地化文本比较；空值恒排最后
+        // 纯数字判断：必须整串都是数字才算数值列。
+        // 不能用 parseFloat 直接判定，否则 '2026-12-09 10:20:30' 会被截成 2026，
+        // 导致登录时间列比较结果恒为 0（排序失效），'1.5-2' 之类也会被误判。
+        const NUM_RE = /^-?\d+(\.\d+)?$/;
+
+        // 排序：数值列按数值比较，登录时间按 ISO 字符串比较（同格式即时间序），
+        // 其余按本地化文本比较；空值恒排最后
         function sortRows(rows) {
             if (!sortKey) return rows;
             return rows.slice().sort((x, y) => {
@@ -218,10 +224,15 @@
                 if (!a && !b) return 0;
                 if (!a) return 1;
                 if (!b) return -1;
-                const na = parseFloat(a), nb = parseFloat(b);
-                const r = (!isNaN(na) && !isNaN(nb))
-                    ? na - nb
-                    : a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' });
+                let r;
+                if (NUM_RE.test(a) && NUM_RE.test(b)) {
+                    r = parseFloat(a) - parseFloat(b);
+                } else if (sortKey === 'created_at') {
+                    // created_at 为 UTC+8 的 ISO 字符串，定长格式下字典序即时间序
+                    r = a < b ? -1 : (a > b ? 1 : 0);
+                } else {
+                    r = a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' });
+                }
                 return r * sortDir;
             });
         }
