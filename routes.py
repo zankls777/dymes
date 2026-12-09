@@ -5631,7 +5631,7 @@ def _wire_store_snapshot(lot_no, circuit_no, part, eo, sub_rows):
             'part_no': part, 'jx_eo': eo,
             'set_code': (getattr(s, 'SetCode', None) or '').strip() or None,
             'seq': seq,
-            'wire': s.Wire, 'color': s.Color, 'sq': s.SQ, 'length_cut2': s.Length_Cut2,
+            'wire': s.Wire, 'color': s.Color, 'sq': _wire_fmt_sq(s.SQ), 'length_cut2': s.Length_Cut2,
             'tml1': s.Tml1, 'tml2': s.Tml2, 'rel1': s.Rel1, 'rel2': s.Rel2,
             'seal1': s.Seal1, 'seal2': s.Seal2, 'strip1': strip1, 'strip2': strip2,
             'remark1': s.Remark1, 'is_frozen': bool(s.is_frozen),
@@ -5667,6 +5667,36 @@ def _wire_norm_sq(text):
         return '{:g}'.format(float(raw))  # {:g} 自动去除尾随零：0.30 -> 0.3
     except (TypeError, ValueError):
         return raw
+
+
+def _wire_fmt_sq(text):
+    """规格展示格式化：数值统一保留两位小数（3 / 3.0 / 3.00 -> 3.00）。
+
+    非纯数值（如 '0.50R'）原样返回，避免破坏带后缀的规格写法。
+    仅用于展示/导出，匹配逻辑仍走 _wire_norm_sq。
+    """
+    raw = str(text or '').strip()
+    if not raw:
+        return ''
+    try:
+        return '{:.2f}'.format(float(raw))
+    except (TypeError, ValueError):
+        return raw
+
+
+def _wire_join_sq(values):
+    """规格多值合并：按归一化去重（3/3.0/3.00 视为同一规格），输出两位小数。
+
+    与通用 _join_unique 区分：颜色/长度等仍按原字符串去重，规格单独走本函数。
+    """
+    seen, out = set(), []
+    for v in values or []:
+        norm = _wire_norm_sq(v)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        out.append(_wire_fmt_sq(v))
+    return '/'.join(out) or None
 
 
 def _wire_crimp_has_value(row):
@@ -5979,7 +6009,7 @@ def _wire_snapshot_sibling_circuits(lot_no, exclude_circuit_up, limit=60, set_co
             continue
         d = meta['first']
         circuits.append({
-            'circuit': meta['name'], 'wire': d.wire, 'color': d.color, 'sq': d.sq,
+            'circuit': meta['name'], 'wire': d.wire, 'color': d.color, 'sq': _wire_fmt_sq(d.sq),
             'length_cut2': d.length_cut2, 'tml1': d.tml1, 'tml2': d.tml2,
             'strip1': d.strip1, 'strip2': d.strip2,
             'rel1': d.rel1, 'rel2': d.rel2,
@@ -6320,6 +6350,10 @@ def _wire_load_snapshot_map(lot_info, lot_circuit, lazy_heal=True):
             # 2) lazy_heal 自愈时 _wire_ensure_snapshot 已返回的 dict 列表（不能再调 to_dict）
             # 统一归一化为 dict 列表，避免出现 'dict' object has no attribute 'to_dict'
             dicts = [d if isinstance(d, dict) else d.to_dict() for d in details]
+            # 规格统一两位小数：3 / 3.0 / 3.00 均展示为 3.00（覆盖扫描录入、
+            # 数据下载、返回确认等所有读取快照的页面；匹配仍用 _wire_norm_sq）
+            for d in dicts:
+                d['sq'] = _wire_fmt_sq(d.get('sq'))
             # 稳定键：仅 LOT+回路（不依赖登录资料，资料删除后仍可命中）
             subl_by_lot[f'{lot_no.strip()}|{c_up}'] = dicts
             # 主用键：当前 lot_info 的品番/EO（前端下载页/录入页取数键）
@@ -6907,7 +6941,7 @@ def wire_scan_entry_same_drawing():
                 continue
             seen.add(c)
             circuits.append({
-                'circuit': c, 'wire': s.Wire, 'color': s.Color, 'sq': s.SQ,
+                'circuit': c, 'wire': s.Wire, 'color': s.Color, 'sq': _wire_fmt_sq(s.SQ),
                 'length_cut2': s.Length_Cut2, 'tml1': s.Tml1, 'tml2': s.Tml2,
                 'strip1': s.Strip1, 'strip2': s.Strip2,
                 'rel1': s.Rel1, 'rel2': s.Rel2,
@@ -7170,7 +7204,7 @@ def _parse_crimp_login_excel(file_path):
             'machine_no': _wire_norm_machine(machine),
             'wire': wire,
             'color': color,
-            'sq': sq,
+            'sq': _wire_fmt_sq(sq),
             # 端子名保留原始值（含 -），匹配时在查询侧统一归一化
             'tml1': tml1,
             'tml2': tml2,
@@ -7221,10 +7255,11 @@ def wire_crimp_login_upload():
         # 同匹配键去重：后者覆盖前者；再与库内既有记录 upsert
         user_id = session.get('user_id')
         source_file = secure_name
-        # 匹配键签名：端子名用归一化值（兼容库内旧归一化数据与本次原始值）
-        # 键 = 回路号 + 号机 + 线质 + 颜色 + 规格 + 端子(双端子)
+        # 匹配键签名：端子名用归一化值（兼容库内旧归一化数据与本次原始值）；
+        # 规格同样归一化，保证 3 / 3.0 / 3.00 视为同一规格，不重复插入
+        # 键 = 回路号 + 号机 + 线质 + 颜色 + 规格(归一化) + 端子(双端子)
         key_sig = lambda c, m, w, col, sq_, t1, t2: (
-            c, m, w, col, sq_, _wire_norm_tml(t1), _wire_norm_tml(t2))
+            c, m, w, col, _wire_norm_sq(sq_), _wire_norm_tml(t1), _wire_norm_tml(t2))
         # 表格内重复项自动去除（按归一化匹配键去重，保留每条键的首个出现）
         raw_total = len(rows)
         seen_sig = set()
@@ -7238,7 +7273,8 @@ def wire_crimp_login_upload():
             seen_sig.add(sig)
             deduped_rows.append(r)
         rows = deduped_rows
-        # 库内同键候选一次性加载（按回路/号机/线质/颜色/规格粗定位，端子名在 Python 侧归一化比对）
+        # 库内同键候选一次性加载（按回路/号机/线质/颜色粗定位，规格与端子名在
+        # Python 侧按归一化比对：历史库内可能存在 3.00 与 3 两种写法）
         existing = {}
         sigs = [key_sig(r['circuit_no'], r['machine_no'], r['wire'], r['color'], r['sq'], r['tml1'], r['tml2'])
                 for r in rows]
@@ -7253,7 +7289,7 @@ def wire_crimp_login_upload():
                 econds = [(
                     (WireCrimpLogin.circuit_no == s[0]) & (WireCrimpLogin.machine_no == s[1])
                     & (WireCrimpLogin.wire == s[2])
-                    & (WireCrimpLogin.color == s[3]) & (WireCrimpLogin.sq == s[4])
+                    & (WireCrimpLogin.color == s[3])
                 ) for s in chunk]
                 for er in WireCrimpLogin.query.filter(or_(*econds)).all():
                     esig = key_sig(er.circuit_no, er.machine_no, er.wire, er.color, er.sq, er.tml1, er.tml2)
@@ -7343,6 +7379,9 @@ def wire_crimp_login_data():
                           WireCrimpLogin.tml1, WireCrimpLogin.tml2)
                 .limit(2000).all())
         data = [r.to_dict() for r in rows]
+        # 规格统一两位小数展示（历史库内可能存 3 / 3.0 等写法）
+        for d in data:
+            d['sq'] = _wire_fmt_sq(d.get('sq'))
         # 历史数据无姓名快照：按 created_by 反查用户姓名兜底展示「修正人员」
         lack_ids = {r.created_by for r in rows
                     if not (r.created_by_name or '').strip() and r.created_by}
@@ -7406,7 +7445,7 @@ def wire_crimp_login_download():
         for r in rows:
             ws.append([
                 r.circuit_no or '', r.machine_no or '', r.wire or '',
-                r.color or '', r.sq or '',
+                r.color or '', _wire_fmt_sq(r.sq),
                 r.tml1 or '', r.tml2 or '', r.strip1 or '', r.strip2 or '',
                 (r.created_by_name or '').strip() or name_map.get(r.created_by, ''),
                 r.lot_no or '', r.source_file or '',
@@ -7964,7 +8003,7 @@ def _wire_return_sync_fields(lot_info, rows, details):
     qty = sum(int(getattr(r, 'wire_qty', 0) or 0) for r in (rows or []))
     return {
         'part_no': (parts.get('part_no') or '').strip() or None,
-        'spec': _join_unique([d.get('sq') for d in detail_rows]),
+        'spec': _wire_join_sq([d.get('sq') for d in detail_rows]),
         'color': _join_unique([d.get('color') for d in detail_rows]),
         'length': _join_unique([d.get('length_cut2') for d in detail_rows]),
         'div_type': _join_unique([_div_type(d) for d in detail_rows]),

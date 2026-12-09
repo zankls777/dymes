@@ -85,7 +85,8 @@ class WireReturnBackfillTestCase(unittest.TestCase):
 
         db.session.expire_all()
         saved = WireReturnConfirm.query.filter_by(lot_no='QZ02B02Q').first()
-        self.assertEqual(saved.spec, '0.5')
+        # 规格统一两位小数：0.5 -> 0.50
+        self.assertEqual(saved.spec, '0.50')
         self.assertEqual(saved.color, 'R')
         self.assertEqual(saved.length, '100')
         self.assertEqual(saved.div_type, 'TW')
