@@ -162,17 +162,13 @@
             blocks.push(dat.concat(ecc));
         }
 
+        // 交织：所有块长度均为 shortBlockLen + 1（短块多一个占位字节）
+        // 逐列输出，短块在占位列跳过，其余位置按列取出（含纠错码段）
         var result = [];
-        for (var col = 0; col < shortBlockLen + 1; col++) {
+        for (var col = 0; col <= shortBlockLen; col++) {
             for (var b = 0; b < numBlocks; b++) {
-                // 跳过短块的补位与末列的纠错码
-                if (col !== shortBlockLen - eccLen && (b < numShortBlocks ? false : true) === false) { /* 占位判断下方统一处理 */ }
-                var arr = blocks[b];
-                var idx = b < numShortBlocks ? (col <= shortBlockLen - eccLen ? col : -1) : col;
-                if (idx >= 0 && idx < arr.length) {
-                    if (b < numShortBlocks && idx === shortBlockLen - eccLen) { continue; }
-                    result.push(arr[idx]);
-                }
+                if (b < numShortBlocks && col === shortBlockLen - eccLen) { continue; }
+                result.push(blocks[b][col]);
             }
         }
         return result;
@@ -316,9 +312,9 @@
             }
         }
 
-        // 写入格式信息
+        // 写入格式信息：5 位数据 + 10 位 BCH 校验拼成 15 位，再异或掩码 0x5412
         var data = (EC_FORMAT_BITS[ec] << 3) | mask;
-        var fmt = bchRemainder(data, 0x537, 10) ^ 0x5412;
+        var fmt = ((data << 10) | bchRemainder(data, 0x537, 10)) ^ 0x5412;
         for (var f = 0; f <= 5; f++) { modules[f][8] = ((fmt >>> f) & 1) === 1; }
         modules[7][8] = ((fmt >>> 6) & 1) === 1;
         modules[8][8] = ((fmt >>> 7) & 1) === 1;
