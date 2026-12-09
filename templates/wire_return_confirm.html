@@ -168,6 +168,9 @@
                     <button class="btn btn-sm btn-light" id="refreshBtn" type="button" title="查询">
                         <i class="fa fa-refresh"></i>
                     </button>
+                    <button class="btn btn-sm btn-light" id="clearFilterBtn" type="button" title="清除筛选（恢复默认）">
+                        <i class="fa fa-eraser"></i> 清除
+                    </button>
                     <button class="btn btn-sm btn-light" id="exportBtn" type="button" title="导出Excel">
                         <i class="fa fa-file-excel-o"></i> 导出
                     </button>
@@ -540,6 +543,13 @@
             const confirmBtn = document.getElementById('confirmBtn');
             if (confirmBtn) confirmBtn.addEventListener('click', doConfirm);
             document.getElementById('refreshBtn').addEventListener('click', loadList);
+            // 清除筛选：关键字置空、日期恢复为当天默认值后重新查询
+            document.getElementById('clearFilterBtn').addEventListener('click', function() {
+                document.getElementById('searchInput').value = '';
+                document.getElementById('startDate').value = today;
+                document.getElementById('endDate').value = today;
+                loadList();
+            });
             document.getElementById('searchInput').addEventListener('keydown', function(e) {
                 if (e.key === 'Enter') { e.preventDefault(); loadList(); }
             });
