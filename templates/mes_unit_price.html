@@ -149,6 +149,13 @@
                                 </tbody>
                             </table>
                         </div>
+                        <!-- 倍数规则分页：与单价列表一致的分页控件 -->
+                        <div class="d-flex justify-content-between align-items-center">
+                            <div class="text-muted small" id="mult-page-info"></div>
+                            <nav>
+                                <ul class="pagination pagination-sm mb-0" id="mult-pager"></ul>
+                            </nav>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -332,13 +339,6 @@
         function money(v) {
             return (Number(v) || 0).toFixed(4);
         }
-        // 返回当天日期字符串 YYYY-MM-DD（本地时区）
-        function todayStr() {
-            const d = new Date();
-            const m = String(d.getMonth() + 1).padStart(2, '0');
-            const day = String(d.getDate()).padStart(2, '0');
-            return `${d.getFullYear()}-${m}-${day}`;
-        }
         function buildQs(extra) {
             const qs = new URLSearchParams({page: curPage, per_page: PER_PAGE});
             const kw = document.getElementById('filter-keyword').value.trim();
@@ -389,14 +389,12 @@
             }).join('');
         }
 
-        function renderPager(page, pages, total) {
-            document.getElementById('page-info').textContent = `共 ${total} 条，第 ${page}/${pages || 1} 页`;
-            const ul = document.getElementById('pager');
-            let html = '';
+        // 通用分页 HTML：首页/末页 + 当前页前后 2 页，超出用省略号
+        function pagerHtml(page, pages) {
             const mk = (p, label, disabled, active) =>
                 `<li class="page-item ${disabled ? 'disabled' : ''} ${active ? 'active' : ''}">
                     <a class="page-link" href="#" data-page="${p}">${label}</a></li>`;
-            html += mk(page - 1, '上一页', page <= 1, false);
+            let html = mk(page - 1, '上一页', page <= 1, false);
             for (let p = 1; p <= pages; p++) {
                 if (p === 1 || p === pages || Math.abs(p - page) <= 2) {
                     html += mk(p, p, false, p === page);
@@ -405,7 +403,12 @@
                 }
             }
             html += mk(page + 1, '下一页', page >= pages, false);
-            ul.innerHTML = html;
+            return html;
+        }
+
+        function renderPager(page, pages, total) {
+            document.getElementById('page-info').textContent = `共 ${total} 条，第 ${page}/${pages || 1} 页`;
+            document.getElementById('pager').innerHTML = pagerHtml(page, pages);
         }
 
         function openModal(g) {
@@ -606,6 +609,8 @@
         const multModalEl = document.getElementById('mult-modal');
         const multModal = new bootstrap.Modal(multModalEl);
         const multTbody = document.getElementById('mult-tbody');
+        const MULT_PER_PAGE = 20;   // 倍数规则每页条数
+        let multPage = 1;           // 倍数规则当前页码
         let multCache = {};
 
         // 加载作业者下拉（用于倍数规则「作业者」选择）
@@ -622,14 +627,26 @@
             return (Number(v) || 0).toFixed(2) + 'x';
         }
 
-        function loadMultipliers() {
-            fetch(MULT_API).then(r => r.json()).then(res => {
+        // 倍数规则分页渲染：写页码信息 + 分页按钮
+        function renderMultPager(page, pages, total) {
+            document.getElementById('mult-page-info').textContent = `共 ${total} 条，第 ${page}/${pages || 1} 页`;
+            document.getElementById('mult-pager').innerHTML = pagerHtml(page, pages);
+        }
+
+        // 加载倍数规则：服务端分页，默认展示全部（按开始日期倒序）
+        function loadMultipliers(page) {
+            multPage = page || 1;
+            const qs = new URLSearchParams({page: multPage, per_page: MULT_PER_PAGE});
+            fetch(MULT_API + '?' + qs.toString()).then(r => r.json()).then(res => {
                 if (!res.success) { multTbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-4">加载失败</td></tr>'; return; }
+                // 删除末页最后一条后页码越界：回退到最后一个有效页
+                if (res.pages > 0 && res.page > res.pages) { loadMultipliers(res.pages); return; }
                 const items = res.items || [];
                 multCache = {};
                 items.forEach(i => { multCache[i.id] = i; });
                 if (!items.length) {
                     multTbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">暂无倍数规则</td></tr>';
+                    renderMultPager(res.page || 1, res.pages || 0, res.total || 0);
                     return;
                 }
                 multTbody.innerHTML = items.map(g => {
@@ -647,6 +664,7 @@
                         <td>${ops || '-'}</td>
                     </tr>`;
                 }).join('');
+                renderMultPager(res.page || 1, res.pages || 0, res.total || 0);
             }).catch(() => { multTbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-4">加载失败</td></tr>'; });
         }
 
@@ -680,7 +698,7 @@
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(payload)
             }).then(r => r.json()).then(res => {
-                if (res.success) { multModal.hide(); loadMultipliers(); }
+                if (res.success) { multModal.hide(); loadMultipliers(multPage); }
                 else alert(res.message || '保存失败');
             }).catch(() => alert('保存失败'));
         }
@@ -689,7 +707,7 @@
             if (!confirm('确认删除该倍数规则？')) return;
             fetch(MULT_API + '/' + id, {method: 'DELETE'})
                 .then(r => r.json())
-                .then(res => { if (res.success) loadMultipliers(); else alert(res.message || '删除失败'); })
+                .then(res => { if (res.success) loadMultipliers(multPage); else alert(res.message || '删除失败'); })
                 .catch(() => alert('删除失败'));
         }
 
@@ -703,12 +721,17 @@
             else if (delId) { delMultiplier(delId); }
         });
 
-        loadOperators();
-        loadMultipliers();
+        // 倍数规则分页点击：与单价列表一致的事件委托
+        document.getElementById('mult-pager').addEventListener('click', e => {
+            e.preventDefault();
+            const p = e.target.getAttribute('data-page');
+            if (p && !e.target.closest('.disabled')) loadMultipliers(parseInt(p, 10));
+        });
 
-        // 日期筛选默认取当天
-        document.getElementById('filter-date-from').value = todayStr();
-        document.getElementById('filter-date-to').value = todayStr();
+        loadOperators();
+        loadMultipliers(1);
+
+        // 默认展示全部单价数据（不预设日期区间，日期框仅作可选筛选）
         load(1);
     })();
     </script>

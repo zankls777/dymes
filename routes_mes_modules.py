@@ -1827,7 +1827,7 @@ def customer_admin_delete(record_id):
 # 单价倍数规则维护：列表 / 新增 / 编辑 / 删除（复用单价登陆页面权限）
 # --------------------------------------------------------------------------
 def price_multiplier_list():
-    """GET /mes/api/price/multipliers 倍数规则列表（支持区间/作业者筛选）。"""
+    """GET /mes/api/price/multipliers 倍数规则列表（支持作业者筛选，分页返回）。"""
     user, err = _require_perm('can_mes_price')
     if err:
         return err
@@ -1837,8 +1837,17 @@ def price_multiplier_list():
     op = (request.args.get('operator') or '').strip()
     if op:
         q = q.filter(PriceMultiplier.operator == op)
-    rows = q.order_by(PriceMultiplier.start_date.desc(), PriceMultiplier.id.desc()).all()
-    return jsonify({'success': True, 'items': [r.to_dict() for r in rows]})
+    # 统一分页参数解析（page >= 1，per_page 上限 100），默认展示全部数据
+    page, per_page = parse_page_per_page()
+    pagination = (q.order_by(PriceMultiplier.start_date.desc(), PriceMultiplier.id.desc())
+                  .paginate(page=page, per_page=per_page, error_out=False))
+    return jsonify({
+        'success': True,
+        'items': [r.to_dict() for r in pagination.items],
+        'page': pagination.page,
+        'pages': pagination.pages,
+        'total': pagination.total,
+    })
 
 
 def price_multiplier_save():
