@@ -67,17 +67,21 @@ PAGES = {
         'title': '计划登录',
         'model_get': _model_plan,
         'date_field': 'plan_date',
+        # 业体字段：计划登录沿用历史列 customer 承载业体值
+        'tenant_field': 'customer',
         'keyword_fields': ['lot_no', 'pno', 'vehicle_type', 'customer', 'remark'],
         'int_fields': ['plan_qty'],
         'float_fields': [],
         'str_fields': ['lot_no', 'pno', 'vehicle_type', 'customer', 'status', 'remark'],
         # Excel 导入：中文表头 -> 字段，以及必填字段（中文名用于报错提示）
+        # 「业体」需排在「客户」之前：模板表头按首个出现的映射生成，保证导出为业体
         'upload_map': {
             '品番': 'pno', 'LOT': 'lot_no', 'LOT NO': 'lot_no', 'LOTNO': 'lot_no',
-            '数量': 'plan_qty', '计划数量': 'plan_qty', '客户': 'customer',
+            '数量': 'plan_qty', '计划数量': 'plan_qty',
+            '业体': 'customer', '客户': 'customer',
             '车种': 'vehicle_type', '计划日期': 'plan_date', '备注': 'remark',
         },
-        'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'plan_qty': '数量', 'customer': '客户'},
+        'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'plan_qty': '数量', 'customer': '业体'},
     },
     'production': {
         'route': '/production',
@@ -85,6 +89,8 @@ PAGES = {
         'title': '生产入库',
         'model_get': _model_production,
         'date_field': 'inbound_date',
+        # 业体字段：生产入库按自身 tenant 列隔离
+        'tenant_field': 'tenant',
         'keyword_fields': ['lot_no', 'pno', 'vehicle_type', 'operator', 'remark'],
         'int_fields': ['inbound_qty'],
         'float_fields': ['unit_price'],
@@ -114,6 +120,8 @@ PAGES = {
         'title': '品质检查(包装)',
         'model_get': _model_quality,
         'date_field': 'check_date',
+        # 业体字段：品质检查按自身 tenant 列隔离
+        'tenant_field': 'tenant',
         # 包装时间（时间戳）：结算清单按此列做包装时间区间筛选
         'datetime_fields': ['check_at'],
         'keyword_fields': ['lot_no', 'pno', 'vehicle_type', 'checker', 'operator', 'remark'],
@@ -146,6 +154,8 @@ PAGES = {
         'title': '单价登陆',
         'model_get': _model_price,
         'date_field': 'effective_date',
+        # 单价登陆：品番单价全局共享，不做业体隔离
+        'tenant_field': None,
         'keyword_fields': ['pno', 'vehicle_type', 'customer', 'remark'],
         'int_fields': [],
         'float_fields': ['unit_price'],
@@ -207,6 +217,100 @@ def _require_perm(perm_code):
     if not _has_perm(user, perm_code):
         return None, (jsonify({'success': False, 'message': '权限不足'}), 403)
     return user, None
+
+
+# --------------------------------------------------------------------------
+# 业体数据隔离
+# --------------------------------------------------------------------------
+_TENANT_REQUIRED_MSG = '当前账号未绑定业体，无法查看或操作业务数据，请联系管理员绑定业体'
+
+
+def _tenant_of(user):
+    """返回当前用户所属业体；管理员返回空串表示不限制。"""
+    if user is None or getattr(user, 'is_admin', False):
+        return ''
+    return (getattr(user, 'tenant', '') or '').strip()
+
+
+def _tenant_filter(query, Model, cfg, user):
+    """非管理员强制按业体过滤查询，实现不同业体数据互不可见。"""
+    field = cfg.get('tenant_field')
+    if not field:
+        return query
+    # 管理员跨业体查看，不限制
+    if user is not None and getattr(user, 'is_admin', False):
+        return query
+    tenant = _tenant_of(user)
+    if not tenant:
+        # 非管理员未绑定业体：直接返回空集，绝不能退化为「不过滤」看到全部数据
+        return query.filter(Model.id < 0)
+    return query.filter(getattr(Model, field) == tenant)
+
+
+def _tenant_blocked(user, cfg):
+    """非管理员且未绑定业体时阻断业务操作，返回错误响应或 None。"""
+    if not cfg.get('tenant_field'):
+        return None
+    if getattr(user, 'is_admin', False):
+        return None
+    if not _tenant_of(user):
+        return jsonify({'success': False, 'message': _TENANT_REQUIRED_MSG}), 403
+    return None
+
+
+def _record_tenant(record, cfg):
+    """读取记录上的业体值（计划登录为 customer 列，生产/品质为 tenant 列）。"""
+    field = cfg.get('tenant_field')
+    if record is None or not field:
+        return ''
+    return (getattr(record, field, '') or '').strip()
+
+
+def _plan_tenant_for_lot(lot_no, tenant=''):
+    """查询 LOT 对应计划记录的业体；tenant 非空时仅在该业体内查找。"""
+    from models.plan_login import PlanLogin
+    if not lot_no:
+        return ''
+    q = PlanLogin.query.filter(PlanLogin.lot_no == lot_no)
+    if tenant:
+        q = q.filter(PlanLogin.customer == tenant)
+    row = q.order_by(PlanLogin.id.asc()).first()
+    return (row.customer or '').strip() if row else ''
+
+
+def _unique_plan_tenant(lot_no):
+    """LOT 计划记录的唯一业体；多业体并存或缺失时返回空串。"""
+    from app_factory import db
+    from models.plan_login import PlanLogin
+    if not lot_no:
+        return ''
+    rows = (db.session.query(PlanLogin.customer)
+            .filter(PlanLogin.lot_no == lot_no).distinct().all())
+    values = {(r[0] or '').strip() for r in rows}
+    values.discard('')
+    return values.pop() if len(values) == 1 else ''
+
+
+def _target_tenant(user, cfg, data=None, lot_no=None):
+    """计算本次写入应归属的业体。
+
+    非管理员：强制本人业体，忽略表单提交值；
+    管理员：计划登录取表单业体，生产/品质按 LOT 计划记录推导（唯一才采用）。
+    """
+    if not cfg.get('tenant_field'):
+        return ''
+    if not getattr(user, 'is_admin', False):
+        return _tenant_of(user)
+    if cfg.get('tenant_field') == 'customer':
+        return ((data or {}).get('customer') or '').strip()
+    return _unique_plan_tenant(lot_no or ((data or {}).get('lot_no') or ''))
+
+
+def _assign_tenant(record, cfg, tenant):
+    """把业体写入记录对应列（计划登录 customer / 生产品质 tenant）。"""
+    field = cfg.get('tenant_field')
+    if field:
+        setattr(record, field, (tenant or '').strip() or None)
 
 
 def _operator_names(records):
@@ -282,6 +386,9 @@ def _make_page_view(key):
             can_unmask=_has_perm(user, PERM_PRODUCTION_UNMASK),
             # 生产入库：默认作业者按登录账号预填（其他页面忽略该变量）
             default_operator=_default_operator(user),
+            # 业体隔离：非管理员仅能使用本业体，页面据此锁定业体选择
+            current_tenant=(getattr(user, 'tenant', '') or '') if user else '',
+            is_admin=bool(getattr(user, 'is_admin', False)) if user else False,
         ))
         # 页面含交互逻辑，禁用缓存避免浏览器执行旧版本脚本
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
@@ -291,11 +398,14 @@ def _make_page_view(key):
     return view
 
 
-def _apply_filters(query, Model, cfg):
-    """统一应用列表/导出的筛选条件：关键字、日期区间、独立字段（作业人/品番等）。
+def _apply_filters(query, Model, cfg, user=None):
+    """统一应用列表/导出的筛选条件：业体、关键字、日期区间、独立字段（作业人/品番等）。
 
     返回过滤后的 query，供列表与导出复用，保证两者口径一致。
     """
+    # 业体隔离优先：非管理员只能看到本业体数据
+    query = _tenant_filter(query, Model, cfg, user)
+
     keyword = (request.args.get('keyword') or '').strip()
     date_from = _to_date(request.args.get('date_from'))
     date_to = _to_date(request.args.get('date_to'))
@@ -332,7 +442,7 @@ def _make_list_view(key):
         page = max(1, request.args.get('page', 1, type=int) or 1)
         per_page = min(request.args.get('per_page', 20, type=int), 200)
 
-        query = _apply_filters(Model.query, Model, cfg)
+        query = _apply_filters(Model.query, Model, cfg, user)
 
         order_col = getattr(Model, cfg['date_field']) if cfg['date_field'] else Model.id
         pagination = query.order_by(order_col.desc(), Model.id.desc()).paginate(
@@ -445,6 +555,10 @@ def _make_create_view(key):
         user, err = _require_perm(perm_add)
         if err:
             return err
+        # 业体隔离：非管理员未绑定业体时禁止新增业务数据
+        err = _tenant_blocked(user, cfg)
+        if err:
+            return err
 
         from app_factory import db
         Model = cfg['model_get']()
@@ -462,24 +576,29 @@ def _make_create_view(key):
         elif cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
             return jsonify({'success': False, 'message': '日期格式不正确'}), 400
 
-        # 计划登录：同一 LOT 默认只允许登录一次（需多次登录须开启权限）
+        # 业体归属：非管理员强制本人业体，管理员按表单/LOT 计划推导
+        tenant = _target_tenant(user, cfg, data)
+
+        # 计划登录：同一 LOT 默认只允许登录一次（按业体独立判定）
         if cfg is PAGES.get('plan'):
-            msg = _plan_lot_duplicate_error(user, data.get('lot_no'))
+            msg = _plan_lot_duplicate_error(user, data.get('lot_no'), tenant=tenant)
             if msg:
                 return jsonify({'success': False, 'message': msg}), 400
 
         # 生产入库：入库数量不得超过计划登录数量（未登录计划直接阻断）
-        err = _check_prod_inbound_qty(None, cfg, data)
+        err = _check_prod_inbound_qty(None, cfg, data, tenant=tenant)
         if err:
             return err
 
         # 品质检查：包装(检查)数量不得超过计划登录数量
-        err = _check_quality_qty(None, cfg, data)
+        err = _check_quality_qty(None, cfg, data, tenant=tenant)
         if err:
             return err
 
         record = Model()
         _apply_payload(record, cfg, data)
+        # 写入业体归属（计划登录写 customer 列，生产/品质写 tenant 列）
+        _assign_tenant(record, cfg, tenant)
         # 生产入库：单价由服务端按 品番生效单价 × 倍数 重算，忽略前端提交值
         _apply_prod_unit_price(record, cfg, data)
         record.created_by = user.id
@@ -488,7 +607,7 @@ def _make_create_view(key):
         db.session.add(record)
         # 品质检查新增：按包装进度联动计划登录状态（包满即「完成」）
         if cfg is PAGES.get('quality'):
-            _sync_plan_status(record.lot_no)
+            _sync_plan_status(record.lot_no, tenant)
         db.session.commit()
         item = record.to_dict()
         # 无「查看单价」权限时，回包同样打码
@@ -508,12 +627,21 @@ def _make_update_view(key):
         user, err = _require_perm(perm_edit)
         if err:
             return err
+        # 业体隔离：未绑定业体的非管理员禁止操作
+        err = _tenant_blocked(user, cfg)
+        if err:
+            return err
 
         from app_factory import db
         Model = cfg['model_get']()
 
         record = db.session.get(Model, record_id)
         if not record:
+            return jsonify({'success': False, 'message': '记录不存在'}), 404
+        # 业体隔离：跨业体记录按「不存在」处理，避免越权探测
+        user_tenant = _tenant_of(user)
+        if cfg.get('tenant_field') and user_tenant \
+                and _record_tenant(record, cfg) != user_tenant:
             return jsonify({'success': False, 'message': '记录不存在'}), 404
 
         data = request.get_json(silent=True) or {}
@@ -529,28 +657,35 @@ def _make_update_view(key):
         elif cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
             return jsonify({'success': False, 'message': '日期格式不正确'}), 400
 
+        # 本次写入归属业体：非管理员强制本人业体，管理员按表单/LOT 推导
+        tenant = _target_tenant(user, cfg, data) or _record_tenant(record, cfg)
+
         # 计划登录：同一 LOT 默认只允许登录一次（编辑时排除自身）
         if cfg is PAGES.get('plan'):
-            msg = _plan_lot_duplicate_error(user, data.get('lot_no'), exclude_id=record_id)
+            msg = _plan_lot_duplicate_error(user, data.get('lot_no'),
+                                            exclude_id=record_id, tenant=tenant)
             if msg:
                 return jsonify({'success': False, 'message': msg}), 400
 
         # 生产入库：入库数量校验（编辑时排除本记录自身已占用量）
-        err = _check_prod_inbound_qty(record, cfg, data, exclude_id=record_id)
+        err = _check_prod_inbound_qty(record, cfg, data,
+                                      exclude_id=record_id, tenant=tenant)
         if err:
             return err
 
         # 品质检查：包装(检查)数量校验（编辑时排除本记录自身已占用量）
-        err = _check_quality_qty(record, cfg, data, exclude_id=record_id)
+        err = _check_quality_qty(record, cfg, data,
+                                 exclude_id=record_id, tenant=tenant)
         if err:
             return err
 
         _apply_payload(record, cfg, data)
         # 生产入库：单价由服务端重算，禁止前端修改
         _apply_prod_unit_price(record, cfg, data)
+        _assign_tenant(record, cfg, tenant)
         # 品质检查编辑：按包装进度联动计划登录状态（包满即「完成」，撤回则复原）
         if cfg is PAGES.get('quality'):
-            _sync_plan_status(record.lot_no)
+            _sync_plan_status(record.lot_no, tenant)
         db.session.commit()
         item = record.to_dict()
         # 无「查看单价」权限时，回包同样打码
@@ -570,12 +705,21 @@ def _make_delete_view(key):
         user, err = _require_perm(perm_delete)
         if err:
             return err
+        # 业体隔离：未绑定业体的非管理员禁止操作
+        err = _tenant_blocked(user, cfg)
+        if err:
+            return err
 
         from app_factory import db
         Model = cfg['model_get']()
 
         record = db.session.get(Model, record_id)
         if not record:
+            return jsonify({'success': False, 'message': '记录不存在'}), 404
+        # 业体隔离：跨业体记录按「不存在」处理，避免越权删除
+        tenant = _tenant_of(user)
+        if cfg.get('tenant_field') and tenant \
+                and _record_tenant(record, cfg) != tenant:
             return jsonify({'success': False, 'message': '记录不存在'}), 404
 
         # 工序顺序保护：下游工序已开始则禁止删除上游记录
@@ -584,12 +728,12 @@ def _make_delete_view(key):
             if (record.status or '') == 'done':
                 return jsonify({'success': False,
                                 'message': '该计划已「完成」，禁止删除。'}), 400
-            if _lot_has_production(record.lot_no) or _lot_has_quality(record.lot_no):
+            if _lot_has_production(record.lot_no, tenant) or _lot_has_quality(record.lot_no, tenant):
                 return jsonify({'success': False,
                                 'message': '该 LOT 已进入生产入库/品质检查工序，禁止删除计划登录。'}), 400
         elif key == 'production':
             # 生产入库（中工序）：已进入品质检查(包装)时禁删
-            if _lot_has_quality(record.lot_no):
+            if _lot_has_quality(record.lot_no, tenant):
                 return jsonify({'success': False,
                                 'message': '该 LOT 已进入品质检查(包装)工序，禁止删除生产入库。'}), 400
 
@@ -598,7 +742,7 @@ def _make_delete_view(key):
         db.session.delete(record)
         if key == 'quality':
             db.session.flush()          # 先落地删除，再汇总剩余包装数量
-            _sync_plan_status(lot_no)
+            _sync_plan_status(lot_no, tenant)
         db.session.commit()
         return jsonify({'success': True})
 
@@ -616,7 +760,7 @@ def _make_export_view(key):
             return err
 
         Model = cfg['model_get']()
-        query = _apply_filters(Model.query, Model, cfg)
+        query = _apply_filters(Model.query, Model, cfg, user)
 
         order_col = getattr(Model, cfg['date_field']) if cfg['date_field'] else Model.id
         records = query.order_by(order_col.desc(), Model.id.desc()).all()
@@ -742,7 +886,10 @@ def _make_template_view(key):
             'pno': 'EXAMPLE-001', 'lot_no': 'LOT-EXAMPLE-001',
             'plan_qty': 100, 'inbound_qty': 100, 'check_qty': 100,
             'unit_price': 9.5,
-            'currency': 'CNY', 'customer': '示例客户', 'vehicle_type': '示例车种',
+            # 计划登录页面的「客户」已统一为「业体」，其余页面仍为客户
+            'currency': 'CNY',
+            'customer': '示例业体' if key == 'plan' else '示例客户',
+            'vehicle_type': '示例车种',
             'operator': '示例作业者', 'checker': '示例检查员',
             'remark': '示例行，请删除',
             'plan_date': datetime.now().strftime('%Y-%m-%d'),
@@ -767,6 +914,9 @@ def _make_template_view(key):
             field = upload_map.get(cn)
             is_req = '是' if field in required else '否'
             note = _TEMPLATE_NOTES.get(field, '')
+            # 计划登录页面的「客户」已统一为「业体」，模板说明同步调整
+            if key == 'plan' and field == 'customer':
+                note = '业体名称，需与业体主数据一致'
             tips.append([cn, is_req, note])
         tips.append(['', '', ''])
         tips.append(['提示', '', '示例行请删除后再填写实际数据；日期格式 YYYY-MM-DD。'])
@@ -816,6 +966,10 @@ def _make_upload_view(key):
 
     def view():
         user, err = _require_perm(perm_add)
+        if err:
+            return err
+        # 业体隔离：未绑定业体的非管理员禁止导入
+        err = _tenant_blocked(user, cfg)
         if err:
             return err
 
@@ -869,6 +1023,12 @@ def _import_rows(user, cfg, rows, field_to_header, required):
     for row_no, cells in rows:
         data = {field: cells.get(header, '') for field, header in field_to_header.items()}
 
+        # 业体隔离：非管理员强制归属本人业体，忽略表格中填写的业体值；
+        # 计划登录提前回填业体，避免非管理员因必填「业体」列留空而整行失败
+        tenant = _target_tenant(user, cfg, data)
+        if cfg.get('tenant_field') and tenant and not getattr(user, 'is_admin', False):
+            data[cfg['tenant_field']] = tenant
+
         # 行级必填校验：逐字段收集缺失项，附行号便于用户定位
         blanks = [cn for field, cn in required.items() if not _cell_text(data.get(field))]
         if blanks:
@@ -883,7 +1043,7 @@ def _import_rows(user, cfg, rows, field_to_header, required):
                 row_qty = int(float(data.get('check_qty') or 0))
             except (TypeError, ValueError):
                 row_qty = 0
-            limit, source, _ = _quality_qty_limit(lot_no)
+            limit, source, _ = _quality_qty_limit(lot_no, tenant=tenant)
             if limit is None:
                 errors.append({'row': row_no,
                                'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
@@ -902,7 +1062,7 @@ def _import_rows(user, cfg, rows, field_to_header, required):
                 row_qty = int(float(data.get('inbound_qty') or 0))
             except (TypeError, ValueError):
                 row_qty = 0
-            limit, source, _ = _prod_inbound_qty_limit(lot_no)
+            limit, source, _ = _prod_inbound_qty_limit(lot_no, tenant=tenant)
             if limit is None:
                 errors.append({'row': row_no,
                                'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
@@ -916,7 +1076,8 @@ def _import_rows(user, cfg, rows, field_to_header, required):
         # 计划登录：同一 LOT 默认只允许登录一次（DB 已有或本批次重复）
         if cfg is PAGES.get('plan'):
             lot_no = (data.get('lot_no') or '').strip()
-            msg = _plan_lot_duplicate_error(user, lot_no, batch_lots=batch_plan_lots)
+            msg = _plan_lot_duplicate_error(user, lot_no, batch_lots=batch_plan_lots,
+                                            tenant=tenant)
             if msg:
                 errors.append({'row': row_no, 'message': msg})
                 continue
@@ -925,6 +1086,8 @@ def _import_rows(user, cfg, rows, field_to_header, required):
         try:
             record = Model()
             _apply_payload(record, cfg, data)
+            # 业体归属：写入隔离字段（计划登录为 customer，生产/品质为 tenant）
+            _assign_tenant(record, cfg, tenant)
             _fill_upload_defaults(key=cfg['route'], record=record, data=data)
             record.created_by = user.id
             record.created_by_name = getattr(user, 'username', None) or getattr(user, 'full_name', None)
@@ -1027,16 +1190,19 @@ def _query_lot_info(lot_no):
     }
 
 
-def _query_plan_lot_info(lot_no):
+def _query_plan_lot_info(lot_no, tenant=''):
     """按 LOT NO 查询计划登录资料（生产入库/品质检查反查用）。
 
     同 LOT 多笔计划时数量按合计返回；无计划记录返回 None，
     由调用方阻断并提示「联系生管登录计划」。
+    tenant 非空时仅统计该业体的计划，避免跨业体串数据。
     """
     from models.plan_login import PlanLogin
 
-    rows = (PlanLogin.query.filter_by(lot_no=lot_no)
-            .order_by(PlanLogin.id.asc()).all())
+    q = PlanLogin.query.filter_by(lot_no=lot_no)
+    if tenant:
+        q = q.filter(PlanLogin.customer == tenant)
+    rows = q.order_by(PlanLogin.id.asc()).all()
     if not rows:
         return None
 
@@ -1054,7 +1220,7 @@ def _query_plan_lot_info(lot_no):
     }
 
 
-def _prod_inbound_qty_limit(lot_no, exclude_id=None):
+def _prod_inbound_qty_limit(lot_no, exclude_id=None, tenant=''):
     """生产入库数量上限校验。
 
     口径：仅取「计划登录」该 LOT 的计划数量（同 LOT 多笔按合计），
@@ -1065,6 +1231,7 @@ def _prod_inbound_qty_limit(lot_no, exclude_id=None):
         明细 = {'plan_total': 计划合计, 'used': 已入库合计}
     未登录计划时返回 (None, '', {})。
     exclude_id：编辑场景下排除当前记录本身已占用的入库数量，避免误判超量。
+    tenant：非空时计划与入库均按该业体统计，实现业体间数量互不占用。
     """
     from app_factory import db
     from models.plan_login import PlanLogin
@@ -1077,9 +1244,12 @@ def _prod_inbound_qty_limit(lot_no, exclude_id=None):
     # 查询前禁用自动 flush：Excel 导入同批次已 add 未提交的行由调用方
     # 用 batch_lot_qty 单独累计，若此处自动 flush 会重复扣减导致上限被低估
     with db.session.no_autoflush:
-        plan_total = int(db.session.query(
+        plan_q = db.session.query(
             db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
-        ).filter(PlanLogin.lot_no == lot_no).scalar() or 0)
+        ).filter(PlanLogin.lot_no == lot_no)
+        if tenant:
+            plan_q = plan_q.filter(PlanLogin.customer == tenant)
+        plan_total = int(plan_q.scalar() or 0)
         if plan_total <= 0:
             return None, '', {}
 
@@ -1087,6 +1257,8 @@ def _prod_inbound_qty_limit(lot_no, exclude_id=None):
         used_q = db.session.query(
             db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0)
         ).filter(ProductionInbound.lot_no == lot_no)
+        if tenant:
+            used_q = used_q.filter(ProductionInbound.tenant == tenant)
         if exclude_id is not None:
             used_q = used_q.filter(ProductionInbound.id != exclude_id)
         used = int(used_q.scalar() or 0)
@@ -1094,7 +1266,7 @@ def _prod_inbound_qty_limit(lot_no, exclude_id=None):
             {'plan_total': plan_total, 'used': used})
 
 
-def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
+def _check_prod_inbound_qty(record, cfg, data, exclude_id=None, tenant=''):
     """生产入库保存前校验：入库数量不得超过计划登录数量；
     未登录计划时阻断保存并提示联系生管登录计划。
 
@@ -1108,7 +1280,7 @@ def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
     except (TypeError, ValueError):
         qty = 0
 
-    limit, source, detail = _prod_inbound_qty_limit(lot_no, exclude_id)
+    limit, source, detail = _prod_inbound_qty_limit(lot_no, exclude_id, tenant)
     if limit is None:
         # 该 LOT 未登录计划：阻断，必须等待生管登录计划后再继续
         return jsonify({'success': False,
@@ -1121,7 +1293,7 @@ def _check_prod_inbound_qty(record, cfg, data, exclude_id=None):
     return None
 
 
-def _quality_qty_limit(lot_no, exclude_id=None):
+def _quality_qty_limit(lot_no, exclude_id=None, tenant=''):
     """品质检查(包装)数量上限。
 
     口径：仅取「计划登录」该 LOT 的计划数量（同 LOT 多笔计划按合计），
@@ -1130,6 +1302,7 @@ def _quality_qty_limit(lot_no, exclude_id=None):
     已包装数量按 LOT 汇总（不区分作业者），保证同一 LOT 多人作业合计不超上限。
 
     exclude_id：编辑场景下排除当前记录自身已占用的检查数量，避免误判超量。
+    tenant：非空时计划与包装均按该业体统计，实现业体间数量互不占用。
     返回 (剩余可包装上限, 上限来源说明, 明细)：
         明细 = {'plan_total': 计划合计, 'used': 已包装合计}
     未登录计划时返回 (None, '', {})。
@@ -1146,9 +1319,12 @@ def _quality_qty_limit(lot_no, exclude_id=None):
     from models.quality_check import QualityCheck
     with db.session.no_autoflush:
         # 计划登录数量（同 LOT 多笔计划按合计，与结算口径一致）
-        plan_total = int(db.session.query(
+        plan_q = db.session.query(
             db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
-        ).filter(PlanLogin.lot_no == lot_no).scalar() or 0)
+        ).filter(PlanLogin.lot_no == lot_no)
+        if tenant:
+            plan_q = plan_q.filter(PlanLogin.customer == tenant)
+        plan_total = int(plan_q.scalar() or 0)
         if plan_total <= 0:
             return None, '', {}
 
@@ -1156,6 +1332,8 @@ def _quality_qty_limit(lot_no, exclude_id=None):
         used_q = db.session.query(
             db.func.coalesce(db.func.sum(QualityCheck.check_qty), 0)
         ).filter(QualityCheck.lot_no == lot_no)
+        if tenant:
+            used_q = used_q.filter(QualityCheck.tenant == tenant)
         if exclude_id is not None:
             used_q = used_q.filter(QualityCheck.id != exclude_id)
         used = int(used_q.scalar() or 0)
@@ -1163,7 +1341,7 @@ def _quality_qty_limit(lot_no, exclude_id=None):
             {'plan_total': plan_total, 'used': used})
 
 
-def _check_quality_qty(record, cfg, data, exclude_id=None):
+def _check_quality_qty(record, cfg, data, exclude_id=None, tenant=''):
     """品质检查(包装)保存前校验：包装数量不得超过计划登录数量；
     未登录计划时阻断保存并提示联系生管登录计划，
     同一 LOT 多人作业按合计控制。
@@ -1178,7 +1356,7 @@ def _check_quality_qty(record, cfg, data, exclude_id=None):
     except (TypeError, ValueError):
         qty = 0
 
-    limit, source, detail = _quality_qty_limit(lot_no, exclude_id)
+    limit, source, detail = _quality_qty_limit(lot_no, exclude_id, tenant)
     if limit is None:
         # 该 LOT 未登录计划：阻断，必须等待生管登录计划后再继续
         return jsonify({'success': False,
@@ -1191,11 +1369,12 @@ def _check_quality_qty(record, cfg, data, exclude_id=None):
     return None
 
 
-def _plan_lot_duplicate_error(user, lot_no, exclude_id=None, batch_lots=None):
+def _plan_lot_duplicate_error(user, lot_no, exclude_id=None, batch_lots=None, tenant=''):
     """计划登录唯一性校验：同一 LOT 默认只允许登录一次。
 
     具备「同LOT多次计划登录」权限时直接放行；batch_lots 为 Excel 导入
     同批次已出现的 LOT 集合（commit 前查询看不到未提交行，需单独去重）。
+    tenant 非空时仅在同一业体内判重：不同业体可各自登录同一 LOT。
     返回错误文案，允许登录返回 None。
     """
     lot_no = (lot_no or '').strip()
@@ -1208,6 +1387,8 @@ def _plan_lot_duplicate_error(user, lot_no, exclude_id=None, batch_lots=None):
     from models.plan_login import PlanLogin
     with db.session.no_autoflush:
         q = db.session.query(PlanLogin.id).filter(PlanLogin.lot_no == lot_no)
+        if tenant:
+            q = q.filter(PlanLogin.customer == tenant)
         if exclude_id is not None:
             q = q.filter(PlanLogin.id != exclude_id)
         if q.first() is not None:
@@ -1216,32 +1397,44 @@ def _plan_lot_duplicate_error(user, lot_no, exclude_id=None, batch_lots=None):
     return None
 
 
-def _lot_has_production(lot_no):
-    """该 LOT 是否存在生产入库记录（判断计划登录是否已有下游工序）。"""
+def _lot_has_production(lot_no, tenant=''):
+    """该 LOT 是否存在生产入库记录（判断计划登录是否已有下游工序）。
+
+    tenant 非空时仅统计该业体，避免其他业体作业阻断本业体删除。
+    """
     from app_factory import db
     from models.production_inbound import ProductionInbound
     lot_no = (lot_no or '').strip()
     if not lot_no:
         return False
-    return db.session.query(ProductionInbound.id).filter(
-        ProductionInbound.lot_no == lot_no).first() is not None
+    q = db.session.query(ProductionInbound.id).filter(
+        ProductionInbound.lot_no == lot_no)
+    if tenant:
+        q = q.filter(ProductionInbound.tenant == tenant)
+    return q.first() is not None
 
 
-def _lot_has_quality(lot_no):
-    """该 LOT 是否存在品质检查(包装)记录（判断上游工序是否已有下游）。"""
+def _lot_has_quality(lot_no, tenant=''):
+    """该 LOT 是否存在品质检查(包装)记录（判断上游工序是否已有下游）。
+
+    tenant 非空时仅统计该业体，避免其他业体作业阻断本业体删除。
+    """
     from app_factory import db
     from models.quality_check import QualityCheck
     lot_no = (lot_no or '').strip()
     if not lot_no:
         return False
-    return db.session.query(QualityCheck.id).filter(
-        QualityCheck.lot_no == lot_no).first() is not None
+    q = db.session.query(QualityCheck.id).filter(QualityCheck.lot_no == lot_no)
+    if tenant:
+        q = q.filter(QualityCheck.tenant == tenant)
+    return q.first() is not None
 
 
-def _sync_plan_status(lot_no):
+def _sync_plan_status(lot_no, tenant=''):
     """按包装进度同步计划登录状态：包装数量合计 ≥ 计划数量合计则置为 done，否则 pending。
 
     同一 LOT 可能有多笔计划记录，状态统一联动（与结算口径一致，按 LOT 汇总）。
+    tenant 非空时计划与包装均按该业体统计，避免其他业体包装进度误改本业体状态。
     仅在能查到计划数量（>0）时才变更，避免误置。
     """
     from app_factory import db
@@ -1252,22 +1445,29 @@ def _sync_plan_status(lot_no):
     if not lot_no:
         return
 
-    plan_total = db.session.query(
+    plan_q = db.session.query(
         db.func.coalesce(db.func.sum(PlanLogin.plan_qty), 0)
-    ).filter(PlanLogin.lot_no == lot_no).scalar()
-    plan_total = int(plan_total or 0)
+    ).filter(PlanLogin.lot_no == lot_no)
+    if tenant:
+        plan_q = plan_q.filter(PlanLogin.customer == tenant)
+    plan_total = int(plan_q.scalar() or 0)
     if plan_total <= 0:
         return  # 未登录计划或无计划数量：不联动状态
 
-    pack_total = db.session.query(
+    pack_q = db.session.query(
         db.func.coalesce(db.func.sum(QualityCheck.check_qty), 0)
-    ).filter(QualityCheck.lot_no == lot_no).scalar()
+    ).filter(QualityCheck.lot_no == lot_no)
+    if tenant:
+        pack_q = pack_q.filter(QualityCheck.tenant == tenant)
+    pack_total = pack_q.scalar()
     new_status = 'done' if int(pack_total or 0) >= plan_total else 'pending'
 
     # 批量更新该 LOT 下所有计划记录的状态（仅在需要变更时写库）
-    db.session.query(PlanLogin).filter(
-        PlanLogin.lot_no == lot_no, PlanLogin.status != new_status
-    ).update({'status': new_status}, synchronize_session=False)
+    update_q = db.session.query(PlanLogin).filter(
+        PlanLogin.lot_no == lot_no, PlanLogin.status != new_status)
+    if tenant:
+        update_q = update_q.filter(PlanLogin.customer == tenant)
+    update_q.update({'status': new_status}, synchronize_session=False)
 
 
 def _lot_unit_price(pno, on_date):
@@ -1349,13 +1549,19 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
         user, err = _require_perm(perm_code)
         if err:
             return err
+        # 业体隔离：非管理员未绑定业体时阻断反查，避免绕过页面直接取数
+        blocked = _tenant_blocked(user, PAGES['production' if from_plan else 'plan'])
+        if blocked:
+            return blocked
+        tenant = _tenant_of(user)
 
         lot_no = (request.args.get('lot_no') or '').strip()
         if not lot_no:
             return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
 
         # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
-        data = _query_plan_lot_info(lot_no) if from_plan else _query_lot_info(lot_no)
+        # 计划登录页数据源 lot_login_info 为共享主数据，不做业体过滤
+        data = _query_plan_lot_info(lot_no, tenant) if from_plan else _query_lot_info(lot_no)
         if not data:
             if from_plan:
                 return jsonify({'success': False, 'found': False,
@@ -1391,7 +1597,7 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             # 可入库上限：计划登录数量 − 已入库数量（编辑时排除当前记录自身，
             # 避免已全量入库的记录在编辑时被算成剩余 0）
             exclude_id = _to_int_arg(request.args.get('exclude_id'))
-            limit, source, detail = _prod_inbound_qty_limit(lot_no, exclude_id)
+            limit, source, detail = _prod_inbound_qty_limit(lot_no, exclude_id, tenant)
             data['qty_limit'] = limit
             data['qty_limit_source'] = source
             data['plan_total'] = detail.get('plan_total', 0)
@@ -1430,6 +1636,11 @@ def quality_lot_lookup():
     user, err = _require_perm('can_mes_quality')
     if err:
         return err
+    # 业体隔离：非管理员未绑定业体时阻断反查
+    blocked = _tenant_blocked(user, PAGES['quality'])
+    if blocked:
+        return blocked
+    tenant = _tenant_of(user)
 
     lot_no = (request.args.get('lot_no') or '').strip()
     if not lot_no:
@@ -1439,26 +1650,33 @@ def quality_lot_lookup():
     from models.production_inbound import ProductionInbound
 
     # 计划登录资料：无计划记录即阻断，必须等待生管登录计划后再继续
-    data = _query_plan_lot_info(lot_no)
+    # tenant 非空时只取本业体的计划，同 LOT 另一业体的计划不参与数量与资料推导
+    data = _query_plan_lot_info(lot_no, tenant)
     if not data:
         return jsonify({'success': False, 'found': False,
                         'message': _PLAN_MISSING_MSG.format(lot_no=lot_no)})
 
-    inbound = db.session.query(
+    inbound_q = db.session.query(
         db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0)
-    ).filter(ProductionInbound.lot_no == lot_no).scalar()
+    ).filter(ProductionInbound.lot_no == lot_no)
+    if tenant:
+        inbound_q = inbound_q.filter(ProductionInbound.tenant == tenant)
+    inbound = inbound_q.scalar()
     data['inbound_qty'] = int(inbound or 0)
 
     # 该 LOT 的生产作业者清单：同一 LOT 多人作业时，包装需选择归属作业者
-    op_rows = (db.session.query(ProductionInbound.operator)
-               .filter(ProductionInbound.lot_no == lot_no)
-               .filter(ProductionInbound.operator.isnot(None))
-               .distinct().all())
+    # 非管理员只取本业体入库记录里的作业者，避免看到另一业体的作业者
+    op_q = (db.session.query(ProductionInbound.operator)
+            .filter(ProductionInbound.lot_no == lot_no)
+            .filter(ProductionInbound.operator.isnot(None)))
+    if tenant:
+        op_q = op_q.filter(ProductionInbound.tenant == tenant)
+    op_rows = op_q.distinct().all()
     data['operators'] = sorted({(o or '').strip() for (o,) in op_rows if (o or '').strip()})
 
     # 可包装上限 = 计划数量 − 已登记包装数量（编辑时排除当前记录自身）
     exclude_id = _to_int_arg(request.args.get('exclude_id'))
-    limit, source, detail = _quality_qty_limit(lot_no, exclude_id)
+    limit, source, detail = _quality_qty_limit(lot_no, exclude_id, tenant)
     data['pack_qty_limit'] = limit
     data['pack_qty_limit_source'] = source
     data['plan_total'] = detail.get('plan_total', 0)
@@ -1478,9 +1696,15 @@ def production_operators():
         return err
 
     from models.user_info import UserInfo
-    rows = (UserInfo.query
-            .filter(UserInfo.is_operator.is_(True), UserInfo.is_active.is_(True))
-            .order_by(UserInfo.full_name.asc()).all())
+    q = UserInfo.query.filter(UserInfo.is_operator.is_(True), UserInfo.is_active.is_(True))
+    # 业体隔离：非管理员只列出本业体的作业者，避免跨业体人员信息泄露
+    tenant = _tenant_of(user)
+    if not getattr(user, 'is_admin', False):
+        if not tenant:
+            # 未绑定业体的非管理员：返回空列表，不暴露任何业体的人员
+            return jsonify({'success': True, 'items': []})
+        q = q.filter(UserInfo.tenant == tenant)
+    rows = q.order_by(UserInfo.full_name.asc()).all()
     seen, operators = set(), []
     for u in rows:
         name = (getattr(u, 'full_name', '') or getattr(u, 'username', '') or '').strip()
@@ -1501,8 +1725,15 @@ def customer_list():
         return err
 
     from models.customer import Customer
-    rows = (Customer.query.filter_by(is_active=True)
-            .order_by(Customer.sort_no.asc(), Customer.id.asc()).all())
+    q = Customer.query.filter_by(is_active=True)
+    # 业体隔离：非管理员只返回本业体对应的业体主数据，无法选到其他业体
+    tenant = _tenant_of(user)
+    if not getattr(user, 'is_admin', False):
+        if not tenant:
+            # 未绑定业体的非管理员：返回空列表，避免看到全部业体主数据
+            return jsonify({'success': True, 'items': []})
+        q = q.filter(Customer.cust_name == tenant)
+    rows = q.order_by(Customer.sort_no.asc(), Customer.id.asc()).all()
     return jsonify({
         'success': True,
         'items': [{'cust_code': r.cust_code, 'cust_name': r.cust_name} for r in rows],

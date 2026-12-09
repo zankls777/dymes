@@ -14,7 +14,7 @@
     // 页面状态集中管理，避免散落全局变量
     var state = {
         tab: 'personnel',
-        meta: { departments: [], positions: [], groups: [], permission_tree: [] },
+        meta: { departments: [], positions: [], tenants: [], groups: [], permission_tree: [] },
         users: {
             list: [], page: 1, size: 20, total: 0, pages: 0,
             keyword: '', dept: '', group: '', status: '', admin: '',
@@ -210,9 +210,11 @@
         return api('/api/user-mgmt/meta').then(function (data) {
             state.meta.departments = data.departments || [];
             state.meta.positions = data.positions || [];
+            state.meta.tenants = data.tenants || [];
             state.meta.groups = data.groups || [];
             state.meta.permission_tree = data.permission_tree || [];
             fillDeptOptions();
+            fillTenantOptions();
             fillGroupOptions();
         });
     }
@@ -234,6 +236,26 @@
         $('#ppPositionOptions').innerHTML = state.meta.positions.map(function (p) {
             return '<option value="' + esc(p) + '"></option>';
         }).join('');
+    }
+
+    /** 业体下拉：客户主数据（复用为业体主数据）+ 已绑定历史值 */
+    function fillTenantOptions() {
+        var sel = $('#ppTenant');
+        if (!sel) { return; }
+        var current = sel.value;
+        sel.innerHTML = '<option value="">未绑定</option>' +
+            state.meta.tenants.map(function (t) {
+                return '<option value="' + esc(t) + '">' + esc(t) + '</option>';
+            }).join('');
+        // 回填当前选中值；值已不在候选中时补一个兜底选项，避免编辑被清空
+        if (current) {
+            var exists = state.meta.tenants.some(function (t) { return t === current; });
+            if (!exists) {
+                sel.insertAdjacentHTML('beforeend',
+                    '<option value="' + esc(current) + '">' + esc(current) + '</option>');
+            }
+            sel.value = current;
+        }
     }
 
     function fillGroupOptions() {
@@ -631,6 +653,10 @@
             $('#ppFullName').value = u ? u.full_name : '';
             $('#ppDepartment').value = u ? u.department : '';
             $('#ppPosition').value = u ? u.position : '';
+            // 业体：非管理员账号必须绑定业体才能访问 MES 数据
+            if ($('#ppTenant')) {
+                $('#ppTenant').value = u ? (u.tenant || '') : '';
+            }
             $('#ppExpireAt').value = u ? u.expire_at : '';
             $('#ppIsOperator').checked = !!(u && u.is_operator);
             $('#ppIsAdmin').checked = !!(u && u.is_admin);
@@ -656,6 +682,8 @@
             full_name: $('#ppFullName').value.trim(),
             department: $('#ppDepartment').value.trim(),
             position: $('#ppPosition').value.trim(),
+            // 所属业体：MES 数据隔离依据，空串表示未绑定
+            tenant: $('#ppTenant') ? $('#ppTenant').value : '',
             expire_at: $('#ppExpireAt').value,
             is_operator: $('#ppIsOperator').checked,
             is_admin: $('#ppIsAdmin').checked

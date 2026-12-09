@@ -14,6 +14,7 @@ class ProductionInbound(db.Model):
         Index('idx_prod_inbound_date', 'inbound_date'),
         Index('idx_prod_inbound_pno', 'pno'),
         Index('idx_prod_inbound_lot_no', 'lot_no'),
+        Index('idx_prod_inbound_tenant', 'tenant'),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -26,6 +27,8 @@ class ProductionInbound(db.Model):
     operator = db.Column(db.String(50), nullable=True)                 # 作业者（默认取登录用户姓名）
     unit_price = db.Column(db.Numeric(12, 4), default=0, nullable=False)  # 单价（按品番拉取）
     remark = db.Column(db.String(500), nullable=True)                  # 备注
+    # 所属业体：由计划登录记录继承，用于业体数据隔离
+    tenant = db.Column(db.String(100), nullable=True, comment='所属业体')
 
     created_at = db.Column(db.DateTime, default=get_utc8_time)
     created_by = db.Column(db.Integer, db.ForeignKey('user_info.id'), nullable=True)
@@ -51,6 +54,7 @@ class ProductionInbound(db.Model):
             'operator': self.operator or '',
             'unit_price': float(self.unit_price) if self.unit_price is not None else 0,
             'remark': self.remark or '',
+            'tenant': self.tenant or '',
             'created_at': format_utc8_time(self.created_at) if self.created_at else None,
             'updated_at': format_utc8_time(self.updated_at) if self.updated_at else None,
             'created_by': self.created_by,

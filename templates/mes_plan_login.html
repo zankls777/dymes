@@ -31,7 +31,7 @@
                 <h5 class="card-title mb-0"><i class="fa fa-barcode mr-1 text-primary"></i>计划登录 · LOT 登录</h5>
             </div>
             <div class="card-body" style="display:none;">
-                <!-- LOT 登录输入区已隐藏（保留客户维护入口，其余字段暂不使用） -->
+                <!-- LOT 登录输入区已隐藏（保留业体维护入口，其余字段暂不使用） -->
                 <div class="row g-2 align-items-end" style="display:none;">
                     <div class="col-md-2">
                         <label class="form-label">LOT NO <span class="text-danger">*</span></label>
@@ -54,8 +54,8 @@
                         <input type="number" class="form-control" id="s-qty" min="0" value="0">
                     </div>
                     <div class="col-md-1">
-                        <label class="form-label">客户 <span class="text-danger">*</span></label>
-                        <select class="form-select" id="s-customer" title="手选客户">
+                        <label class="form-label">业体 <span class="text-danger">*</span></label>
+                        <select class="form-select" id="s-customer" title="手选业体">
                             <option value="">请选择</option>
                         </select>
                     </div>
@@ -63,7 +63,7 @@
                 <div class="row g-2 mt-2 align-items-center" style="display:none;">
                     <div class="col-auto">
                         <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-cust-manage">
-                            <i class="fa fa-cog mr-1"></i> 客户维护
+                            <i class="fa fa-cog mr-1"></i> 业体维护
                         </button>
                     </div>
                     <div class="col-auto" style="display:none;">
@@ -110,7 +110,7 @@
                 <div class="row mb-3 g-2">
                     <div class="col-md-3">
                         <input type="text" class="form-control" id="filter-keyword"
-                               placeholder="LOT / 品番 / 车种 / 客户">
+                               placeholder="LOT / 品番 / 车种 / 业体">
                     </div>
                     <div class="col-auto">
                         <input type="date" class="form-control" id="filter-date-from" title="起始日期">
@@ -138,7 +138,7 @@
                                 <th>品番</th>
                                 <th>车种</th>
                                 <th>计划数量</th>
-                                <th>客户</th>
+                                <th>业体</th>
                                 <th>状态</th>
                                 <th>操作人</th>
                                 <th>更新时间</th>
@@ -193,7 +193,7 @@
                             <input type="number" class="form-control" id="f-qty" min="0" value="0">
                         </div>
                         <div class="col-6">
-                            <label class="form-label">客户</label>
+                            <label class="form-label">业体</label>
                             <select class="form-select" id="f-customer">
                                 <option value="">请选择</option>
                             </select>
@@ -219,23 +219,23 @@
         </div>
     </div>
 
-    <!-- 客户维护弹窗 -->
+    <!-- 业体维护弹窗 -->
     <div class="modal fade" id="cust-modal" tabindex="-1">
         <div class="modal-dialog modal-lg">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title">客户主数据维护</h5>
+                    <h5 class="modal-title">业体主数据维护</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
                 </div>
                 <div class="modal-body">
                     <div class="row g-2 align-items-end mb-3">
                         <input type="hidden" id="c-id">
                         <div class="col-md-3">
-                            <label class="form-label">客户代码 <span class="text-danger">*</span></label>
+                            <label class="form-label">业体代码 <span class="text-danger">*</span></label>
                             <input type="text" class="form-control" id="c-code" maxlength="50">
                         </div>
                         <div class="col-md-3">
-                            <label class="form-label">客户名称 <span class="text-danger">*</span></label>
+                            <label class="form-label">业体名称 <span class="text-danger">*</span></label>
                             <input type="text" class="form-control" id="c-name" maxlength="100">
                         </div>
                         <div class="col-md-2">
@@ -257,8 +257,8 @@
                         <table class="table table-sm table-hover align-middle">
                             <thead class="table-light">
                                 <tr>
-                                    <th>客户代码</th>
-                                    <th>客户名称</th>
+                                    <th>业体代码</th>
+                                    <th>业体名称</th>
                                     <th>排序号</th>
                                     <th>状态</th>
                                     <th style="width:130px;">操作</th>
@@ -284,8 +284,11 @@
         const COLS = 10;
         let curPage = 1;
         let cache = {};
-        let custOptions = [];   // 客户下拉选项 [{cust_code, cust_name}]
+        let custOptions = [];   // 业体下拉选项 [{cust_code, cust_name}]
         let priceRegistered = false;  // 当前扫码品番是否已登录单价
+        // 业体隔离：非管理员仅能操作本人业体（服务端同样强制校验）
+        const CURRENT_TENANT = {{ (current_tenant or '')|tojson }};
+        const IS_ADMIN = {{ 'true' if is_admin else 'false' }};
 
         const modal = new bootstrap.Modal(document.getElementById('item-modal'));
         const custModal = new bootstrap.Modal(document.getElementById('cust-modal'));
@@ -313,14 +316,21 @@
             return qs;
         }
 
-        // ---------------- 客户下拉 ----------------
+        // ---------------- 业体下拉 ----------------
         function fillCustomerSelect(sel, current) {
             let html = '<option value="">请选择</option>';
             custOptions.forEach(c => {
-                const label = esc(c.cust_name) + ' (' + esc(c.cust_code) + ')';
-                html += `<option value="${esc(c.cust_name)}">${label}</option>`;
+                const code = c.cust_code ? ' (' + esc(c.cust_code) + ')' : '';
+                html += `<option value="${esc(c.cust_name)}">${esc(c.cust_name)}${code}</option>`;
             });
             sel.innerHTML = html;
+            // 非管理员锁定本人业体：值固定且禁止改选，避免提交他人业体
+            if (!IS_ADMIN && CURRENT_TENANT) {
+                sel.value = CURRENT_TENANT;
+                sel.disabled = true;
+                sel.title = '已锁定为当前账号所属业体';
+                return;
+            }
             if (current) sel.value = current;
         }
         function loadCustomers() {
@@ -328,6 +338,10 @@
                 .then(r => r.json())
                 .then(res => {
                     custOptions = (res && res.success && res.items) ? res.items : [];
+                    // 业体主数据未登记本业体时补一项，保证账号仍可正常登录
+                    if (CURRENT_TENANT && !custOptions.some(c => (c.cust_name || '') === CURRENT_TENANT)) {
+                        custOptions.unshift({cust_code: '', cust_name: CURRENT_TENANT});
+                    }
                     fillCustomerSelect(document.getElementById('s-customer'));
                     fillCustomerSelect(document.getElementById('f-customer'));
                 })
@@ -366,9 +380,10 @@
                         return;
                     }
                     priceRegistered = true;
-                    hint.textContent = '已带出资料，请手选客户后点击「登录」';
+                    hint.textContent = '已带出资料，请确认业体后点击「登录」';
                     hint.className = 'text-success small';
-                    document.getElementById('s-customer').focus();
+                    const sc = document.getElementById('s-customer');
+                    if (!sc.disabled) sc.focus();   // 非管理员业体已锁定，无需聚焦
                 })
                 .catch(() => { hint.textContent = '查询失败'; hint.className = 'text-danger small'; });
         }
@@ -380,7 +395,8 @@
         function resetScanForm() {
             document.getElementById('s-lot').value = '';
             clearScanFields();
-            document.getElementById('s-customer').value = '';
+            // 非管理员重置后仍保持本人业体，避免业体为空
+            document.getElementById('s-customer').value = (!IS_ADMIN && CURRENT_TENANT) ? CURRENT_TENANT : '';
             const hint = document.getElementById('s-hint');
             hint.textContent = '扫码或输入 LOT NO 后按回车自动带出资料';
             hint.className = 'text-muted small';
@@ -401,7 +417,7 @@
             if (!payload.pno) { alert('品番为空，请先扫码带出 LOT 资料'); return; }
             // 品番未登录单价时禁止提交，提醒先登录单价
             if (!priceRegistered) { alert(`品番「${payload.pno}」未登录单价，请先到「单价登陆」页面登录单价！`); return; }
-            if (!payload.customer) { alert('请手选客户'); return; }
+            if (!payload.customer) { alert('请选择业体'); return; }
             fetch(API, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -524,7 +540,7 @@
                 .catch(() => alert('删除失败'));
         }
 
-        // ---------------- 客户维护 ----------------
+        // ---------------- 业体维护 ----------------
         function loadCustAdmin() {
             const tb = document.getElementById('cust-tbody');
             tb.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-3">加载中…</td></tr>';
@@ -532,7 +548,7 @@
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success) { tb.innerHTML = '<tr><td colspan="5" class="text-center text-danger py-3">加载失败</td></tr>'; return; }
-                    if (!res.items.length) { tb.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-3">暂无客户</td></tr>'; return; }
+                    if (!res.items.length) { tb.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-3">暂无业体</td></tr>'; return; }
                     tb.innerHTML = res.items.map(c => `<tr>
                         <td>${esc(c.cust_code)}</td>
                         <td>${esc(c.cust_name)}</td>
@@ -556,7 +572,7 @@
                 sort_no: parseInt(document.getElementById('c-sort').value, 10) || 0,
                 is_active: document.getElementById('c-active').value === '1'
             };
-            if (!payload.cust_code || !payload.cust_name) { alert('客户代码与名称为必填项'); return; }
+            if (!payload.cust_code || !payload.cust_name) { alert('业体代码与名称为必填项'); return; }
             fetch('/mes/api/customers/admin', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -609,7 +625,7 @@
         const btnSavePlan = document.getElementById('btn-save-plan');
         if (btnSavePlan) btnSavePlan.addEventListener('click', savePlan);
 
-        // 客户维护入口已迁移至单价登陆页，此处保持空值安全
+        // 业体维护入口已迁移至单价登陆页，此处保持空值安全
         const btnCustManage = document.getElementById('btn-cust-manage');
         if (btnCustManage) btnCustManage.addEventListener('click', () => {
             resetCustForm();
@@ -631,7 +647,7 @@
                     document.getElementById('c-active').value = c.is_active ? '1' : '0';
                 }
             } else if (did) {
-                if (!confirm('确认删除该客户？')) return;
+                if (!confirm('确认删除该业体？')) return;
                 fetch('/mes/api/customers/admin/' + did, {method: 'DELETE'})
                     .then(r => r.json())
                     .then(res => { if (res.success) { loadCustAdmin(); loadCustomers(); } else alert(res.message || '删除失败'); })

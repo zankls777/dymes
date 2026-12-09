@@ -553,6 +553,13 @@
                             <datalist id="ppPositionOptions"></datalist>
                         </div>
                         <div class="col-md-6">
+                            <label class="form-label" for="ppTenant">业体</label>
+                            <select class="form-select" id="ppTenant">
+                                <option value="">未绑定</option>
+                            </select>
+                            <div class="pp-hint mt-1">MES 数据隔离依据：非管理员仅能查看/操作所属业体的数据</div>
+                        </div>
+                        <div class="col-md-6">
                             <label class="form-label" for="ppExpireAt">账号有效期</label>
                             <input type="date" class="form-control" id="ppExpireAt">
                             <div class="pp-hint mt-1">留空表示长期有效</div>

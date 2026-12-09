@@ -23,7 +23,8 @@ class PlanLogin(db.Model):
     part_name = db.Column(db.String(100), nullable=True)             # 品名
     vehicle_type = db.Column(db.String(100), nullable=True)          # 车种
     plan_qty = db.Column(db.Integer, default=0, nullable=False)      # 计划数量
-    customer = db.Column(db.String(100), nullable=True)              # 客户/客户代码
+    # 业体：沿用历史列名 customer 承载业体值，避免旧数据与外部引用失效
+    customer = db.Column(db.String(100), nullable=True)              # 业体（历史列名 customer）
     status = db.Column(db.String(20), default='pending', nullable=False)  # 状态：pending/done
     remark = db.Column(db.String(500), nullable=True)                # 备注
 

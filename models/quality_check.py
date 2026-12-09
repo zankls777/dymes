@@ -16,6 +16,7 @@ class QualityCheck(db.Model):
         Index('idx_quality_check_lot_no', 'lot_no'),
         Index('idx_quality_check_operator', 'operator'),
         Index('idx_quality_check_result', 'result'),
+        Index('idx_quality_check_tenant', 'tenant'),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -33,6 +34,8 @@ class QualityCheck(db.Model):
     checker = db.Column(db.String(50), nullable=True)                 # 检查员
     operator = db.Column(db.String(50), nullable=True)                # 作业者（包装归属：同一LOT多人作业时选择）
     remark = db.Column(db.String(500), nullable=True)                 # 备注
+    # 所属业体：由计划登录记录继承，用于业体数据隔离
+    tenant = db.Column(db.String(100), nullable=True, comment='所属业体')
 
     created_at = db.Column(db.DateTime, default=get_utc8_time)
     created_by = db.Column(db.Integer, db.ForeignKey('user_info.id'), nullable=True)
@@ -65,6 +68,7 @@ class QualityCheck(db.Model):
             'checker': self.checker or '',
             'operator': self.operator or '',
             'remark': self.remark or '',
+            'tenant': self.tenant or '',
             'created_at': format_utc8_time(self.created_at) if self.created_at else None,
             'updated_at': format_utc8_time(self.updated_at) if self.updated_at else None,
             'created_by': self.created_by,

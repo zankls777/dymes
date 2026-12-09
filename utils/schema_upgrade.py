@@ -39,6 +39,8 @@ COLUMN_UPGRADES = {
         ('expire_at', 'DATETIME'),
         # 是否作业者：用于限定生产入库页面的作业者下拉候选
         ('is_operator', 'BOOLEAN NOT NULL DEFAULT 0'),
+        # 所属业体：MES 业务数据隔离依据，非管理员仅能访问本业体数据
+        ('tenant', 'VARCHAR(100)'),
     ],
     # 权限组（角色）数据范围：all=全部数据，department=本部门，self=本人创建
     'permission_group': [
@@ -70,6 +72,8 @@ COLUMN_UPGRADES = {
         ('operator', 'VARCHAR(50)'),
         ('unit_price', 'NUMERIC(12, 4) NOT NULL DEFAULT 0'),
         ('created_by_name', 'VARCHAR(80)'),
+        # 所属业体：由计划登录记录继承，用于业体数据隔离
+        ('tenant', 'VARCHAR(100)'),
     ],
     'quality_check': [
         ('lot_no', 'VARCHAR(100)'),
@@ -77,6 +81,8 @@ COLUMN_UPGRADES = {
         ('created_by_name', 'VARCHAR(80)'),
         # 包装作业者：同一 LOT 多人作业时，包装录入需选择作业者，结算按作业者归属包装数量
         ('operator', 'VARCHAR(50)'),
+        # 所属业体：由计划登录记录继承，用于业体数据隔离
+        ('tenant', 'VARCHAR(100)'),
     ],
     'unit_price': [
         ('created_by_name', 'VARCHAR(80)'),
@@ -263,6 +269,17 @@ INDEX_STATEMENTS = [
     "ON file_info(upload_time)",
     "CREATE INDEX IF NOT EXISTS idx_file_info_vehicle_type "
     "ON file_info(vehicle_type)",
+    # MES 业体隔离：列表分页、数量上限校验、同 LOT 重复登录判断均按业体过滤，
+    # 补齐索引避免非管理员访问退化为全表扫描。
+    "CREATE INDEX IF NOT EXISTS idx_user_info_tenant "
+    "ON user_info(tenant)",
+    "CREATE INDEX IF NOT EXISTS idx_prod_inbound_tenant "
+    "ON production_inbound(tenant)",
+    "CREATE INDEX IF NOT EXISTS idx_quality_check_tenant "
+    "ON quality_check(tenant)",
+    # plan_login 沿用历史列 customer 承载业体值
+    "CREATE INDEX IF NOT EXISTS idx_plan_login_customer "
+    "ON plan_login(customer)",
 ]
 
 
@@ -554,6 +571,10 @@ def upgrade_schema():
     #    *_name 快照列，确保日后删除该用户时历史文本不丢失。幂等：仅补空值。
     _backfill_operator_name_snapshots(stat)
 
+    # 6) 回填 MES 业体：生产入库 / 品质检查的 tenant 为空时，
+    #    若该 LOT 在计划登录中对应唯一业体，则继承该业体。幂等：仅补空值。
+    _backfill_mes_tenant(stat)
+
     return stat
 
 
@@ -741,6 +762,52 @@ def _backfill_operator_name_snapshots(stat):
         db.session.rollback()
         logger.warning(f"回填操作人快照提交失败: {e}")
     stat['name_snapshots_backfilled'] = total
+
+
+def _backfill_mes_tenant(stat):
+    """幂等回填 MES 业体：生产入库 / 品质检查继承所属 LOT 的计划业体。
+
+    规则：记录的 tenant 为空，且该 lot_no 在 plan_login 中只对应一个非空
+    customer（业体）时，回填该业体。存在多业体或缺失时保持为空，交由
+    管理员在业务上确认，避免错误归属导致跨业体数据串扰。
+    """
+    from sqlalchemy import inspect, text
+    inspector = inspect(db.engine)
+    existing_tables = set(inspector.get_table_names())
+    if 'plan_login' not in existing_tables:
+        stat['mes_tenant_backfilled'] = 0
+        return
+
+    total = 0
+    for table in ('production_inbound', 'quality_check'):
+        if table not in existing_tables:
+            continue
+        try:
+            cols = {c['name'] for c in inspector.get_columns(table)}
+            if 'tenant' not in cols or 'lot_no' not in cols:
+                continue
+            res = db.session.execute(text(
+                f'UPDATE "{table}" SET tenant = ('
+                f'  SELECT MIN(p.customer) FROM plan_login p '
+                f'  WHERE p.lot_no = "{table}".lot_no '
+                f'    AND p.customer IS NOT NULL AND p.customer <> \'\''
+                f') WHERE (tenant IS NULL OR tenant = \'\') '
+                f'AND lot_no IS NOT NULL AND lot_no <> \'\' '
+                f'AND (SELECT COUNT(DISTINCT p.customer) FROM plan_login p '
+                f'     WHERE p.lot_no = "{table}".lot_no '
+                f'       AND p.customer IS NOT NULL AND p.customer <> \'\') = 1'
+            ))
+            total += res.rowcount or 0
+        except Exception as e:
+            db.session.rollback()
+            logger.debug(f"回填业体跳过 {table}.tenant: {e}")
+            continue
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.warning(f"回填 MES 业体提交失败: {e}")
+    stat['mes_tenant_backfilled'] = total
 
 
 def init_default_data():

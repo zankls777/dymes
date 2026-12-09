@@ -90,6 +90,8 @@ def _user_to_dict(u, effective=None, group_names=None):
         'full_name': u.full_name or '',
         'department': u.department or '',
         'position': u.position or '',
+        # 所属业体：MES 业务数据隔离依据，空串表示未绑定
+        'tenant': u.tenant or '',
         'is_admin': bool(u.is_admin),
         'is_active': bool(u.is_active),
         'is_operator': bool(u.is_operator),
@@ -153,6 +155,18 @@ def _merge_org_options(presets, used):
         if item and item not in merged:
             merged.append(item)
     return merged
+
+
+def _tenant_options():
+    """业体下拉选项：客户主数据（复用为业体主数据）+ 用户表已绑定值。"""
+    from models.customer import Customer
+    presets = [name for (name,) in
+               db.session.query(Customer.cust_name)
+               .filter(Customer.is_active == True, Customer.cust_name.isnot(None),
+                       Customer.cust_name != '')
+               .order_by(Customer.sort_no.asc(), Customer.cust_name.asc()).all()]
+    return _merge_org_options(_clean_org_list(presets),
+                              _distinct_user_values(UserInfo.tenant))
 
 
 def _parse_expire_at(value):
@@ -314,6 +328,7 @@ def api_meta():
         'success': True,
         'departments': departments,
         'positions': positions,
+        'tenants': _tenant_options(),
         'groups': groups,
         'permission_tree': rbac_service.build_permission_tree(),
     })
@@ -380,7 +395,7 @@ def api_import_template():
     ws = wb.active
     ws.title = '用户导入模板'
 
-    headers = ['用户名*', '密码*', '姓名', '部门', '岗位', '有效期', '权限组', '是否管理员']
+    headers = ['用户名*', '密码*', '姓名', '部门', '岗位', '业体', '有效期', '权限组', '是否管理员']
     ws.append(headers)
 
     header_fill = PatternFill('solid', fgColor='4A6FA5')
@@ -391,10 +406,10 @@ def api_import_template():
         cell.alignment = Alignment(horizontal='center', vertical='center')
 
     # 示例行（提示用，导入前请删除）
-    ws.append(['zhangsan', 'abc12345', '张三', '生产部', '操作员', '', '只读组', '否'])
-    ws.append(['lisi', 'abc12345', '李四', '品质部', '质检员', '2030-12-31', '只读组', '否'])
+    ws.append(['zhangsan', 'abc12345', '张三', '生产部', '操作员', '', '', '只读组', '否'])
+    ws.append(['lisi', 'abc12345', '李四', '品质部', '质检员', '', '2030-12-31', '只读组', '否'])
 
-    widths = [18, 16, 14, 16, 16, 14, 18, 12]
+    widths = [18, 16, 14, 16, 16, 16, 14, 18, 12]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + i)].width = w
 
@@ -407,6 +422,7 @@ def api_import_template():
         ['姓名', '否', '用户真实姓名'],
         ['部门', '否', '所属部门，自由文本'],
         ['岗位', '否', '岗位名称，自由文本（如：操作员、质检员）'],
+        ['业体', '否', '所属业体（MES 业务数据隔离依据），需与业体主数据一致；留空表示不绑定'],
         ['有效期', '否', '账号到期日期，格式 YYYY-MM-DD；留空表示长期有效'],
         ['权限组', '否', '权限组名称（多个用英文逗号分隔），需与系统权限组一致'],
         ['是否管理员', '否', '填「是/Y/true/1」表示管理员，其他为普通用户'],
@@ -443,6 +459,7 @@ _HEADER_ALIASES = {
     '姓名': 'full_name',
     '部门': 'department',
     '岗位': 'position',
+    '业体': 'tenant',
     '有效期': 'expire_at',
     '权限组': 'group_str',
     '是否管理员': 'is_admin',
@@ -538,6 +555,8 @@ def api_import_users():
         full_name = cell('full_name')
         department = cell('department')
         position = cell('position')
+        # 所属业体：留空表示不绑定，非空时去除首尾空白
+        tenant = cell('tenant')
         group_str = cell('group_str')
         is_admin_raw = cell('is_admin')
 
@@ -603,6 +622,7 @@ def api_import_users():
                 full_name=full_name or None,
                 department=department or None,
                 position=position or None,
+                tenant=tenant or None,
                 expire_at=expire_at,
                 is_admin=is_admin,
                 created_by=operator_id,
@@ -823,6 +843,8 @@ def api_create_user():
         full_name=(data.get('full_name') or '').strip() or None,
         department=(data.get('department') or '').strip() or None,
         position=(data.get('position') or '').strip() or None,
+        # 所属业体：MES 业务数据隔离依据，空值表示未绑定
+        tenant=(data.get('tenant') or '').strip() or None,
         is_admin=bool(data.get('is_admin')),
         is_operator=bool(data.get('is_operator')),
         is_active=True,
@@ -874,6 +896,9 @@ def api_update_user(user_id):
         user.department = (data.get('department') or '').strip() or None
     if 'position' in data:
         user.position = (data.get('position') or '').strip() or None
+    if 'tenant' in data:
+        # 所属业体变更后，该用户下次访问 MES 数据即按新业体隔离
+        user.tenant = (data.get('tenant') or '').strip() or None
     if 'is_operator' in data:
         user.is_operator = bool(data.get('is_operator'))
     if 'expire_at' in data:

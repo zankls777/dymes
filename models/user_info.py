@@ -18,6 +18,8 @@ class UserInfo(db.Model, UserMixin):
     is_active = db.Column(db.Boolean, default=True, nullable=False, comment='账号是否启用')
     # 账号有效期：为空表示长期有效；到期后禁止登录
     expire_at = db.Column(db.DateTime, nullable=True, comment='账号有效期')
+    # 所属业体：用于 MES 业务数据隔离，非管理员仅能查看/操作本业体数据
+    tenant = db.Column(db.String(100), nullable=True, comment='所属业体')
     create_time = db.Column(db.DateTime, default=datetime.utcnow)
     update_time = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     # 操作人相关字段
