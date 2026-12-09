@@ -6223,6 +6223,9 @@ def _wire_build_lot_info(records, lot_nos):
 
     优先用扫描记录上固化的文本快照（原始 LOT 登录删除后仍可显示），
     缺失时回退 lot_login_info 实时查询。
+
+    注意：任一字段为空都要回查补齐。历史快照可能只盖章了品番、缺 EO，
+    而 EO 是生成线束明细快照的必要条件，缺 EO 会让规格/颜色/长度等永久为空。
     """
     lot_info = {}
     missing_lots = set()
@@ -6243,11 +6246,19 @@ def _wire_build_lot_info(records, lot_nos):
                 li['jx_eo'] = r.jx_eo
             if not li['vehicle_type'] and r.vehicle_type:
                 li['vehicle_type'] = r.vehicle_type
-    if missing_lots:
+    # 快照字段不全的 LOT 一并回查登录资料（只补空字段，不覆盖已有快照）
+    incomplete = {lot for lot, li in lot_info.items()
+                  if not li['part_no'] or not li['jx_eo'] or not li['vehicle_type']}
+    lookup_lots = missing_lots | incomplete
+    if lookup_lots:
         from models.lot_login_info import LotLoginInfo
-        for lr in LotLoginInfo.query.filter(LotLoginInfo.lot_no.in_(list(missing_lots))).all():
-            lot_info[lr.lot_no] = {'part_no': lr.part_no or '', 'jx_eo': lr.jx_eo or '',
-                                   'vehicle_type': lr.vehicle_type or ''}
+        for lr in LotLoginInfo.query.filter(LotLoginInfo.lot_no.in_(list(lookup_lots))).all():
+            cur = lot_info.get(lr.lot_no) or {}
+            lot_info[lr.lot_no] = {
+                'part_no': cur.get('part_no') or lr.part_no or '',
+                'jx_eo': cur.get('jx_eo') or lr.jx_eo or '',
+                'vehicle_type': cur.get('vehicle_type') or lr.vehicle_type or '',
+            }
     return lot_info
 
 
@@ -8355,6 +8366,65 @@ def _wire_return_part_no_fallback(lot_nos):
     return result
 
 
+def _wire_return_backfill_fields(records, max_records=200):
+    """回填历史返回确认记录中为空的品番/规格/颜色/长度/配线区分。
+
+    背景：早期保存时若 LOT 登录资料缺 EO，线束明细快照无法生成，
+    记录虽 matched=True 但四个展示字段永久为空。列表/导出读取时按
+    LOT 批量重算一次并只补空字段，结果持久化，后续请求零额外开销。
+
+    max_records=None 表示不限制条数；返回实际回填的记录数。
+    """
+    targets = [r for r in (records or [])
+               if r.matched and (
+                   not (r.spec or '').strip() or not (r.color or '').strip()
+                   or not (r.length or '').strip() or not (r.div_type or '').strip())]
+    if not targets:
+        return 0
+    if max_records is not None:
+        targets = targets[:max_records]
+    try:
+        from models.wire_scan_record import WireScanRecord
+        lot_nos = list({r.lot_no for r in targets if r.lot_no})
+        if not lot_nos:
+            return 0
+        # 一次查出涉及 LOT 的全部扫描记录，供品番/EO 与数量计算
+        rows_by_lot = {}
+        for sr in (WireScanRecord.query
+                   .filter(WireScanRecord.lot_no.in_(lot_nos))
+                   .order_by(WireScanRecord.id).all()):
+            rows_by_lot.setdefault(sr.lot_no, []).append(sr)
+        lot_info = _wire_build_lot_info(
+            [sr for rows in rows_by_lot.values() for sr in rows], lot_nos)
+        lot_circuit = {}
+        for r in targets:
+            lot_circuit.setdefault(r.lot_no, set()).add(r.circuit_no)
+        # 快照缺失的历史数据会在这里惰性自愈并固化（需要品番+EO，已在上一步补齐）
+        _, subl_by_lot = _wire_load_snapshot_map(lot_info, lot_circuit, lazy_heal=True)
+        updated = 0
+        for r in targets:
+            key = f'{(r.lot_no or "").strip()}|{(r.circuit_no or "").strip().upper()}'
+            details = subl_by_lot.get(key) or []
+            if not details:
+                continue
+            fields = _wire_return_sync_fields(
+                lot_info.get(r.lot_no) or {}, rows_by_lot.get(r.lot_no) or [], details)
+            changed = False
+            for name in ('part_no', 'spec', 'color', 'length', 'div_type'):
+                if not (getattr(r, name) or '').strip() and fields.get(name):
+                    setattr(r, name, fields[name])
+                    changed = True
+            if changed:
+                updated += 1
+        if updated:
+            db.session.commit()
+        return updated
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.warning(f'返回确认字段回填失败(已跳过): {e}')
+        return 0
+
+
 @main_bp.route('/wire/return_confirm/data')
 @login_required
 def wire_return_confirm_data():
@@ -8387,6 +8457,8 @@ def wire_return_confirm_data():
             except ValueError:
                 return jsonify({'success': False, 'error': '结束日期格式应为 YYYY-MM-DD'}), 400
         records = q.order_by(WireReturnConfirm.id.desc()).limit(500).all()
+        # 历史记录四列缺口先回填（只补空字段并持久化，失败不影响列表）
+        _wire_return_backfill_fields(records)
         rows = [r.to_dict() for r in records]
         # 无数据（品番为空）的记录：用 LOT 相关的品番兜底显示
         fallback = _wire_return_part_no_fallback(
@@ -8424,6 +8496,8 @@ def wire_return_confirm_download():
             q = q.filter(WireReturnConfirm.created_at
                          < datetime.strptime(end, '%Y-%m-%d') + timedelta(days=1))
         records = q.order_by(WireReturnConfirm.id.desc()).all()
+        # 导出前同样回填历史缺口，保证与列表展示一致（放宽条数上限）
+        _wire_return_backfill_fields(records, max_records=1000)
 
         from io import BytesIO
         from openpyxl import Workbook
