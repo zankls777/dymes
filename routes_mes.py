@@ -340,12 +340,18 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
     """
     from models.plan_login import PlanLogin
 
-    plan_map = _sum_by_lot(PlanLogin, 'plan_qty', 'plan_date', date_from, date_to)
+    # 计划数量属于 LOT 主数据，不应被结算日期裁剪：
+    # 典型场景是计划登录在 11 月、生产/包装在 12 月，按结算区间过滤
+    # plan_date 会让计划数量显示为 0。
+    # plan_map_all 用于给已有明细行补充计划量（跨期也能取到）；
+    # plan_map_period 仅用于「仅有计划」补行，避免历史所有计划 LOT 涌入本期清单。
+    plan_map_all = _sum_by_lot(PlanLogin, 'plan_qty', 'plan_date', None, None)
+    plan_map_period = _sum_by_lot(PlanLogin, 'plan_qty', 'plan_date', date_from, date_to)
     prod_group = _prod_group(date_from, date_to)
     pack_records = _pack_records(date_from, date_to, pack_from, pack_to)
 
     # 涉及到的品番：计划 / 生产 / 包装三处合并
-    pnos = {pno for pno, _lot in plan_map}
+    pnos = {pno for pno, _lot in plan_map_period}
     pnos |= {pno for pno, _lot, _op in prod_group}
     pnos |= {(rec.pno or '').strip() for rec, _dt in pack_records}
     pnos.discard('')
@@ -353,7 +359,7 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
     price_info = _pno_price_info_map(pnos)
     remark_map = _lot_remark_map(date_from, date_to)
 
-    # 客户过滤：先确定允许的品番集合，再在生成行时过滤
+    # 客户过滤品番集合：基于本期涉及的品番（计划/生产/包装），避免历史计划全部涌入
     allowed_pnos = None
     if customer:
         customer_map = _pno_customer_map(pnos, date_from, date_to)
@@ -379,7 +385,8 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
     def _base_row(pno, lot, op):
         """构造一行公共字段：数量/金额由调用方按记录覆盖。"""
         base_price, currency = price_info.get(pno, (0.0, 'CNY'))
-        plan_qty = int(plan_map.get((pno, lot), 0))
+        # 计划量跨期取全量，保证「11月计划、12月包装」的 LOT 仍能显示计划数量
+        plan_qty = int(plan_map_all.get((pno, lot), 0))
         return {
             'pno': pno, 'lot_no': lot, 'operator': op,
             'lot_qty': plan_qty, 'plan_qty': plan_qty,
@@ -433,9 +440,10 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
         })
         rows.append(row)
 
-    # 3) 仅有计划的 LOT：补一行（作业者空），保证计划进度可见
+    # 3) 仅有计划的 LOT：补一行（作业者空），保证计划进度可见。
+    # 仅按本结算区间内的计划补行，避免历史所有计划 LOT 都涌入清单。
     active_lots = {(r['pno'], r['lot_no']) for r in rows}
-    for (pno, lot), _plan_qty in plan_map.items():
+    for (pno, lot), _plan_qty in plan_map_period.items():
         if (pno, lot) in active_lots or operator or not _keep(pno, ''):
             continue
         rows.append(_base_row(pno, lot, ''))
