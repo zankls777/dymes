@@ -77,6 +77,12 @@
                                 </select>
                             </div>
                             <div class="col-md-2">
+                                <label class="form-label small mb-1">业体</label>
+                                <select class="form-select" id="filter-tenant">
+                                    <option value="">全部业体</option>
+                                </select>
+                            </div>
+                            <div class="col-md-2">
                                 <button class="btn btn-outline-primary" id="btn-search">
                                     <i class="fa fa-search mr-1"></i> 查询
                                 </button>
@@ -90,6 +96,7 @@
                             <table class="table table-hover table-sm align-middle">
                                 <thead class="table-light">
                                     <tr>
+                                        <th>业体</th>
                                         <th>品番</th>
                                         <th>LOT</th>
                                         <th class="text-end">LOT数量</th>
@@ -106,7 +113,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="settle-tbody">
-                                    <tr><td colspan="13" class="text-center text-muted py-4">加载中…</td></tr>
+                                    <tr><td colspan="14" class="text-center text-muted py-4">加载中…</td></tr>
                                 </tbody>
                                 <tfoot class="table-light" id="settle-tfoot"></tfoot>
                             </table>
@@ -116,9 +123,9 @@
                             <div class="text-muted small" id="page-info"></div>
                         </div>
 
-                        <!-- 按币种汇总 -->
+                        <!-- 按业体+币种汇总 -->
                         <div class="mt-3">
-                            <h6 class="text-muted">按币种汇总（结算 = 包装数量 × 最终单价，仅统计已包装的 LOT）</h6>
+                            <h6 class="text-muted">按业体 / 币种汇总（结算 = 包装数量 × 最终单价，仅统计已包装的 LOT；不同业体分开计费）</h6>
                             <div id="summary-box" class="d-flex flex-wrap gap-2"></div>
                         </div>
                     </div>
@@ -184,6 +191,7 @@
             const kw = document.getElementById('filter-keyword').value.trim();
             const op = document.getElementById('filter-operator').value.trim();
             const cu = document.getElementById('filter-customer').value.trim();
+            const te = document.getElementById('filter-tenant').value.trim();
             if (df) qs.set('date_from', df);
             if (dt) qs.set('date_to', dt);
             if (pf) qs.set('pack_from', pf);
@@ -191,10 +199,11 @@
             if (kw) qs.set('keyword', kw);
             if (op) qs.set('operator', op);   // 作业者精确筛选
             if (cu) qs.set('customer', cu);   // 客户精确筛选
+            if (te) qs.set('tenant', te);     // 业体精确筛选
             return qs;
         }
 
-        // 加载筛选下拉选项（作业者 / 客户）
+        // 加载筛选下拉选项（作业者 / 客户 / 业体）
         function loadOptions() {
             fetch('/mes/api/settlement/options')
                 .then(r => r.json())
@@ -202,6 +211,7 @@
                     if (!res.success) return;
                     const opSel = document.getElementById('filter-operator');
                     const cuSel = document.getElementById('filter-customer');
+                    const teSel = document.getElementById('filter-tenant');
                     (res.operators || []).forEach(v => {
                         const o = document.createElement('option');
                         o.value = v; o.textContent = v; opSel.appendChild(o);
@@ -209,6 +219,10 @@
                     (res.customers || []).forEach(v => {
                         const o = document.createElement('option');
                         o.value = v; o.textContent = v; cuSel.appendChild(o);
+                    });
+                    (res.tenants || []).forEach(v => {
+                        const o = document.createElement('option');
+                        o.value = v; o.textContent = v; teSel.appendChild(o);
                     });
                 })
                 .catch(() => {});
@@ -225,17 +239,18 @@
                     document.getElementById('page-info').textContent = `共 ${res.total || 0} 条`;
                 })
                 .catch(() => {
-                    tbody.innerHTML = '<tr><td colspan="13" class="text-center text-danger py-4">加载失败</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="14" class="text-center text-danger py-4">加载失败</td></tr>';
                 });
         }
 
         function renderRows(items) {
             if (!items.length) {
-                tbody.innerHTML = '<tr><td colspan="13" class="text-center text-muted py-4">暂无数据</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="14" class="text-center text-muted py-4">暂无数据</td></tr>';
                 tfoot.innerHTML = '';
                 return;
             }
             tbody.innerHTML = items.map(r => `<tr>
+                <td>${r.tenant ? esc(r.tenant) : '<span class="text-muted">-</span>'}</td>
                 <td>${esc(r.pno)}</td>
                 <td>${esc(r.lot_no)}</td>
                 <td class="text-end">${fmtNum(r.lot_qty)}</td>
@@ -260,7 +275,7 @@
                 return acc;
             }, {lot: 0, plan: 0, work: 0, pack: 0});
             tfoot.innerHTML = `<tr>
-                <td colspan="2" class="text-end fw-bold">合计</td>
+                <td colspan="3" class="text-end fw-bold">合计</td>
                 <td class="text-end fw-bold">${fmtNum(sum.lot)}</td>
                 <td class="text-end fw-bold">${fmtNum(sum.plan)}</td>
                 <td></td>
@@ -281,7 +296,9 @@
             box.innerHTML = summary.map(s => `
                 <div class="card border-primary" style="min-width:220px;">
                     <div class="card-body py-2 px-3">
-                        <div class="text-muted small">币种 ${CAN_UNMASK ? esc(s.currency) : '****'}</div>
+                        <div class="text-muted small">
+                            业体 ${esc(s.tenant) || '-'} · 币种 ${CAN_UNMASK ? esc(s.currency) : '****'}
+                        </div>
                         <div class="d-flex justify-content-between">
                             <span class="small">包装数量</span>
                             <span class="fw-bold">${fmtNum(s.pack_qty)}</span>
@@ -303,6 +320,7 @@
         document.getElementById('pack-to').addEventListener('change', load);
         document.getElementById('filter-operator').addEventListener('change', load);
         document.getElementById('filter-customer').addEventListener('change', load);
+        document.getElementById('filter-tenant').addEventListener('change', load);
         document.getElementById('btn-reset').addEventListener('click', () => {
             document.getElementById('date-from').value = '';
             document.getElementById('date-to').value = '';
@@ -311,6 +329,7 @@
             document.getElementById('filter-keyword').value = '';
             document.getElementById('filter-operator').value = '';
             document.getElementById('filter-customer').value = '';
+            document.getElementById('filter-tenant').value = '';
             load();
         });
         const btnExport = document.getElementById('btn-export');

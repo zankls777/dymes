@@ -72,6 +72,23 @@ def _require_perm(perm_code):
     return user, None
 
 
+def _group_tenants(user):
+    """当前用户可访问的业体列表；管理员返回空列表表示不限制。
+
+    兼容单业体(tenant)与多业体(tenant_scope，逗号分隔)账号，
+    自包含解析以避免依赖其他进行中模块。
+    """
+    if user is None or getattr(user, 'is_admin', False):
+        return []
+    scope = getattr(user, 'tenant_scope', '') or ''
+    primary = (getattr(user, 'tenant', '') or '').strip()
+    parts = [p.strip() for p in str(scope).replace('，', ',').replace('、', ',').split(',')
+             if p.strip()]
+    if primary and primary not in parts:
+        parts.insert(0, primary)
+    return parts
+
+
 def _to_date(val):
     """把 'YYYY-MM-DD' 解析为 date；失败返回 None。"""
     val = (val or '').strip()
@@ -321,7 +338,7 @@ def _match_multiplier(operator, on_date, pno):
 
 
 def _build_settlement(date_from, date_to, operator=None, customer=None,
-                      pack_from=None, pack_to=None):
+                      pack_from=None, pack_to=None, tenant=None, allowed_tenants=None):
     """生成结算清单：每条品质检查(包装)记录独立成行，不跨记录/包装日期合并。
 
     列口径（与页面 13 列一致）：
@@ -339,6 +356,7 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
             仅有计划的 LOT 补一行（作业者为空），保证进度可见。
     """
     from models.plan_login import PlanLogin
+    from app_factory import db
 
     # 计划数量属于 LOT 主数据，不应被结算日期裁剪：
     # 典型场景是计划登录在 11 月、生产/包装在 12 月，按结算区间过滤
@@ -347,6 +365,12 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
     # plan_map_period 仅用于「仅有计划」补行，避免历史所有计划 LOT 涌入本期清单。
     plan_map_all = _sum_by_lot(PlanLogin, 'plan_qty', 'plan_date', None, None)
     plan_map_period = _sum_by_lot(PlanLogin, 'plan_qty', 'plan_date', date_from, date_to)
+    # 业体以计划登录为准（跨期全量），供行展示、筛选与隔离共用
+    plan_tenant_rows = db.session.query(PlanLogin.pno, PlanLogin.lot_no, PlanLogin.customer).all()
+    plan_tenant_map = {}
+    for pno, lot, cust in plan_tenant_rows:
+        key = ((pno or '').strip(), (lot or '').strip())
+        plan_tenant_map.setdefault(key, (cust or '').strip())
     prod_group = _prod_group(date_from, date_to)
     pack_records = _pack_records(date_from, date_to, pack_from, pack_to)
 
@@ -365,8 +389,23 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
         customer_map = _pno_customer_map(pnos, date_from, date_to)
         allowed_pnos = {p for p in pnos if customer_map.get(p) == customer}
 
-    def _keep(pno, op):
-        """行级过滤：品番（客户）与作业者。"""
+    def _tenant_ok(pno, lot):
+        """业体过滤/隔离：以计划登录业体为准，空白计划归属未知业体。
+
+        allowed_tenants 非空表示当前账号受限（多业体账号的白名单）；
+        tenant 是页面手动筛选值。两者同时生效。
+        """
+        t = plan_tenant_map.get((pno, lot), '')
+        if allowed_tenants and t not in allowed_tenants:
+            return False
+        if tenant and t != tenant:
+            return False
+        return True
+
+    def _keep(pno, op, lot=''):
+        """行级过滤：业体、客户（品番）、作业者。"""
+        if not _tenant_ok(pno, lot):
+            return False
         if allowed_pnos is not None and pno not in allowed_pnos:
             return False
         return not operator or (op or '') == operator
@@ -389,6 +428,7 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
         plan_qty = int(plan_map_all.get((pno, lot), 0))
         return {
             'pno': pno, 'lot_no': lot, 'operator': op,
+            'tenant': plan_tenant_map.get((pno, lot), ''),
             'lot_qty': plan_qty, 'plan_qty': plan_qty,
             'work_qty': 0, 'pack_qty': 0, 'pack_time': '',
             'price': round(base_price, 4) if base_price else '',
@@ -405,7 +445,7 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
         pno = (rec.pno or '').strip()
         lot = (rec.lot_no or '').strip()
         op = (rec.operator or '').strip()
-        if not _keep(pno, op):
+        if not _keep(pno, op, lot):
             continue
         row = _base_row(pno, lot, op)
         base_price = float(row['price']) if row['price'] != '' else 0.0
@@ -427,7 +467,7 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
 
     # 2) 有生产但无包装的作业者：补待包装行（数量 0、金额空）
     for (pno, lot, op), info in prod_group.items():
-        if (pno, lot, op) in packed_keys or not _keep(pno, op):
+        if (pno, lot, op) in packed_keys or not _keep(pno, op, lot):
             continue
         row = _base_row(pno, lot, op)
         base_price = float(row['price']) if row['price'] != '' else 0.0
@@ -444,7 +484,7 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
     # 仅按本结算区间内的计划补行，避免历史所有计划 LOT 都涌入清单。
     active_lots = {(r['pno'], r['lot_no']) for r in rows}
     for (pno, lot), _plan_qty in plan_map_period.items():
-        if (pno, lot) in active_lots or operator or not _keep(pno, ''):
+        if (pno, lot) in active_lots or operator or not _keep(pno, '', lot):
             continue
         rows.append(_base_row(pno, lot, ''))
 
@@ -489,17 +529,18 @@ def _mask_settlement(rows, summary):
         r['final_price'] = ''
         r['currency'] = ''
         r['amount'] = ''
-    # 汇总仅保留包装数量，金额归空
-    masked = [{'currency': '', 'pack_qty': s['pack_qty'], 'amount': ''}
+    # 汇总仅保留包装数量，金额归空；按业体+币种分组
+    masked = [{'tenant': s['tenant'], 'currency': '', 'pack_qty': s['pack_qty'], 'amount': ''}
               for s in summary]
     return rows, masked
 
 
 def _currency_summary(rows):
-    """按币种汇总：返回 [{currency, pack_qty, amount}, ...]。
+    """按业体+币种汇总：返回 [{tenant, currency, pack_qty, amount}, ...]。
 
     口径与明细一致：包装数量合计 + 结算金额合计
     （结算 = 包装数量 × 最终单价，仅统计已包装的 LOT）。
+    分开计费：不同业体即使币种相同也分别汇总。
     """
     buckets = {}
     for r in rows:
@@ -507,15 +548,18 @@ def _currency_summary(rows):
         # 未包装且无金额的行不计入汇总
         if pack_qty <= 0 and r['amount'] == '':
             continue
-        cur = r['currency'] or 'CNY'
-        b = buckets.setdefault(cur, {'currency': cur, 'pack_qty': 0, 'amount': 0.0})
+        tenant = r.get('tenant') or ''
+        cur = r.get('currency') or 'CNY'
+        b = buckets.setdefault((tenant, cur), {
+            'tenant': tenant, 'currency': cur, 'pack_qty': 0, 'amount': 0.0,
+        })
         b['pack_qty'] += pack_qty
         if r['amount'] != '':
             b['amount'] += r['amount']
     result = list(buckets.values())
     for b in result:
         b['amount'] = round(b['amount'], 2)
-    result.sort(key=lambda x: x['currency'])
+    result.sort(key=lambda x: (x['tenant'], x['currency']))
     return result
 
 
@@ -536,9 +580,13 @@ def settlement_list():
     keyword = (request.args.get('keyword') or '').strip()
     operator = (request.args.get('operator') or '').strip()
     customer = (request.args.get('customer') or '').strip()
+    tenant = (request.args.get('tenant') or '').strip()
+    # 非管理员只能看自己所属业体；管理员不限制
+    allowed_tenants = _group_tenants(user)
 
     rows = _build_settlement(date_from, date_to, operator=operator, customer=customer,
-                             pack_from=pack_from, pack_to=pack_to)
+                             pack_from=pack_from, pack_to=pack_to,
+                             tenant=tenant, allowed_tenants=allowed_tenants)
 
     # 关键字筛选：品番 / LOT 模糊匹配
     if keyword:
@@ -585,17 +633,26 @@ def settlement_options():
                  .filter(PlanLogin.customer.isnot(None),
                          PlanLogin.customer != '')
                  .distinct().order_by(PlanLogin.customer.asc()).all())
+    # 业体：计划登录去重（与「业体以计划登录为准」一致）
+    allowed = _group_tenants(user)
+    q = (db.session.query(PlanLogin.customer)
+         .filter(PlanLogin.customer.isnot(None), PlanLogin.customer != ''))
+    if allowed:
+        q = q.filter(PlanLogin.customer.in_(allowed))
+    tenant_rows = q.distinct().order_by(PlanLogin.customer.asc()).all()
 
     return jsonify({
         'success': True,
         'operators': sorted(op_set),
         'customers': [r[0] for r in cust_rows],
+        'tenants': [r[0] for r in tenant_rows],
     })
 
 
-# 结算清单导出的中文表头（与页面 13 列一致）
+# 结算清单导出的中文表头（与页面 14 列一致：业体 + 原 13 列）
 _EXPORT_HEADERS = [
-    ('pno', '品番'), ('lot_no', 'LOT'), ('lot_qty', 'LOT数量'), ('plan_qty', '计划数量'),
+    ('tenant', '业体'), ('pno', '品番'), ('lot_no', 'LOT'),
+    ('lot_qty', 'LOT数量'), ('plan_qty', '计划数量'),
     ('operator', '作业者'), ('work_qty', '生产数量'), ('pack_qty', '包装数量'),
     ('pack_time', '包装时间'),
     ('price', '单价'), ('multiplier', '单价倍数'), ('final_price', '最终单价'),
@@ -617,9 +674,12 @@ def settlement_export():
     keyword = (request.args.get('keyword') or '').strip()
     operator = (request.args.get('operator') or '').strip()
     customer = (request.args.get('customer') or '').strip()
+    tenant = (request.args.get('tenant') or '').strip()
+    allowed_tenants = _group_tenants(user)
 
     rows = _build_settlement(date_from, date_to, operator=operator, customer=customer,
-                             pack_from=pack_from, pack_to=pack_to)
+                             pack_from=pack_from, pack_to=pack_to,
+                             tenant=tenant, allowed_tenants=allowed_tenants)
     if keyword:
         kw = keyword.lower()
         rows = [r for r in rows
@@ -635,12 +695,12 @@ def settlement_export():
     for r in rows:
         writer.writerow(['' if r.get(k) is None else r.get(k) for k, _label in _EXPORT_HEADERS])
 
-    # 按币种汇总：追加空行 + 汇总区，便于财务核对
+    # 按业体+币种汇总：追加空行 + 汇总区，便于财务分业体核对
     if summary:
         writer.writerow([])
-        writer.writerow(['币种', '包装数量合计', '结算金额合计'])
+        writer.writerow(['业体', '币种', '包装数量合计', '结算金额合计'])
         for b in summary:
-            writer.writerow([b['currency'], b['pack_qty'], b['amount']])
+            writer.writerow([b['tenant'], b['currency'], b['pack_qty'], b['amount']])
 
     # UTF-8 BOM 保证 Excel 正确识别中文
     content = '\ufeff' + buf.getvalue()
