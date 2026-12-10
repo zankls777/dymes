@@ -132,12 +132,16 @@
                 <div class="table-responsive">
                     <table class="table table-hover table-sm align-middle">
                         <thead class="table-light">
-                            <tr>
+                            <tr style="white-space:nowrap;">
                                 <th>计划日期</th>
+                                <!-- 车种前置到 LOT NO 之前，业体紧跟车种 -->
+                                <th>车种</th>
                                 <th>LOT NO</th>
                                 <th>品番</th>
-                                <th>车种</th>
                                 <th>计划数量</th>
+                                <th>生产数量</th>
+                                <th>包装数量</th>
+                                <th>剩余数量</th>
                                 <th>业体</th>
                                 <th>状态</th>
                                 <th>操作人</th>
@@ -146,7 +150,7 @@
                             </tr>
                         </thead>
                         <tbody id="list-tbody">
-                            <tr><td colspan="10" class="text-center text-muted py-4">加载中…</td></tr>
+                            <tr><td colspan="13" class="text-center text-muted py-4">加载中…</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -281,7 +285,7 @@
         const CAN_EDIT = {{ 'true' if can_edit else 'false' }};
         const CAN_DELETE = {{ 'true' if can_delete else 'false' }};
         const PER_PAGE = 20;
-        const COLS = 10;
+        const COLS = 13;   // 列数随新增 3 列同步调整
         let curPage = 1;
         let cache = {};
         let custOptions = [];   // 业体下拉选项 [{cust_code, cust_name}]
@@ -461,11 +465,15 @@
                     ? '<span class="badge bg-success">已完成</span>'
                     : '<span class="badge bg-warning text-dark">未完成</span>';
                 return `<tr>
-                    <td>${esc(g.plan_date)}</td>
-                    <td>${esc(g.lot_no)}</td>
-                    <td>${esc(g.pno)}</td>
-                    <td>${esc(g.vehicle_type)}</td>
+                    <td style="white-space:nowrap;">${esc(g.plan_date)}</td>
+                    <td style="white-space:nowrap;">${esc(g.vehicle_type)}</td>
+                    <td style="white-space:nowrap;">${esc(g.lot_no)}</td>
+                    <td style="white-space:nowrap;">${esc(g.pno)}</td>
                     <td>${g.plan_qty}</td>
+                    <!-- 生产/包装/剩余数量：后端按 LOT + 业体汇总，缺省按 0 展示 -->
+                    <td>${g.prod_qty || 0}</td>
+                    <td>${g.pack_qty || 0}</td>
+                    <td class="${(g.remain_qty || 0) > 0 ? 'text-danger fw-bold' : 'text-muted'}">${g.remain_qty || 0}</td>
                     <td>${esc(g.customer)}</td>
                     <td>${status}</td>
                     <td>${esc(g.created_by_name)}</td>

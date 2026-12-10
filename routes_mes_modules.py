@@ -429,6 +429,51 @@ def _apply_filters(query, Model, cfg, user=None):
     return query
 
 
+def _attach_plan_progress(records, items):
+    """为计划登录列表补充「生产数量 / 包装数量 / 剩余数量」。
+
+    按 LOT + 业体汇总统计（与生产入库、包装数量校验口径保持一致）：
+      生产数量 = 该 LOT 生产入库数量合计
+      包装数量 = 该 LOT 品质检查(包装)数量合计
+      剩余数量 = 计划数量 - 包装数量（不小于 0）
+    剩余数量与计划状态保持同一口径：包装数量达到计划数量即视为完成
+    （见 _sync_plan_status），避免出现「状态未完成但剩余为 0」的矛盾。
+    仅对当前页记录批量查询，避免逐行查询造成 N+1。
+    """
+    from app_factory import db
+    from models.production_inbound import ProductionInbound
+    from models.quality_check import QualityCheck
+
+    # 收集本页涉及的非空 LOT（无 LOT 的记录无法关联下游工序，进度记 0）
+    lots = {(r.lot_no or '').strip() for r in records if (r.lot_no or '').strip()}
+    prod_map, pack_map = {}, {}
+    if lots:
+        # 按 LOT + 业体分组汇总，避免跨业体串数据（管理员跨业体查看时也各自独立）
+        for lot, tenant, total in db.session.query(
+                ProductionInbound.lot_no, ProductionInbound.tenant,
+                db.func.coalesce(db.func.sum(ProductionInbound.inbound_qty), 0)
+        ).filter(ProductionInbound.lot_no.in_(lots)).group_by(
+                ProductionInbound.lot_no, ProductionInbound.tenant).all():
+            prod_map[(lot, tenant or '')] = int(total or 0)
+        for lot, tenant, total in db.session.query(
+                QualityCheck.lot_no, QualityCheck.tenant,
+                db.func.coalesce(db.func.sum(QualityCheck.check_qty), 0)
+        ).filter(QualityCheck.lot_no.in_(lots)).group_by(
+                QualityCheck.lot_no, QualityCheck.tenant).all():
+            pack_map[(lot, tenant or '')] = int(total or 0)
+
+    for rec, it in zip(records, items):
+        lot = (rec.lot_no or '').strip()
+        key = (lot, rec.customer or '')
+        prod_qty = prod_map.get(key, 0) if lot else 0
+        pack_qty = pack_map.get(key, 0) if lot else 0
+        plan_qty = int(rec.plan_qty or 0)
+        it['prod_qty'] = prod_qty
+        it['pack_qty'] = pack_qty
+        # 剩余数量按「计划 - 包装」口径，与状态联动（_sync_plan_status）保持一致
+        it['remain_qty'] = max(plan_qty - pack_qty, 0)
+
+
 def _make_list_view(key):
     cfg = PAGES[key]
     perm_page, _, _, _, _ = _perm_codes(key)
@@ -456,6 +501,10 @@ def _make_list_view(key):
         if key == 'production' and not can_unmask:
             for it in items:
                 it['unit_price'] = '***'  # 无权限：返回打码值而非空值
+
+        # 计划登录：补充生产/包装/剩余数量进度（按 LOT + 业体汇总，与数量校验口径一致）
+        if key == 'plan':
+            _attach_plan_progress(pagination.items, items)
 
         return jsonify({
             'success': True,
