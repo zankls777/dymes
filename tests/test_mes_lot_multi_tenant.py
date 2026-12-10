@@ -95,7 +95,8 @@ class MesLotMultiTenantTestCase(unittest.TestCase):
     # ---------------- 辅助 ----------------
     def _add_user(self, username, is_admin=False, tenant=None):
         user = UserInfo(username=username, password=generate_password_hash('x'),
-                        is_admin=is_admin, is_active=True, tenant=tenant)
+                        is_admin=is_admin, is_active=True, tenant=tenant,
+                        is_operator=not is_admin)
         db.session.add(user)
         db.session.commit()
         return user
@@ -175,12 +176,18 @@ class MesLotMultiTenantTestCase(unittest.TestCase):
         self.assertEqual(float(rows['op_b']['price']), 2.0)
 
     def test_multi_tenant_lot_requires_operator(self):
-        """同 LOT 多业体未选作业者：反查被阻断，提示先选作业者，禁止合计 220。"""
+        """同 LOT 多业体未选作业者：返回 need_tenant 与候选，不跨业体合计 220。"""
         r = self.client_admin.get(PROD_LOOKUP, query_string={'lot_no': LOT})
-        self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         body = r.get_json()
-        self.assertFalse(body.get('found', False))
-        self.assertIn('作业者', body.get('message', ''))
+        self.assertTrue(body.get('found'), body)
+        info = body.get('data', {})
+        self.assertTrue(info.get('need_tenant'))
+        self.assertEqual(set(info.get('tenants', [])), {'A', 'B'})
+        self.assertEqual(int(info.get('qty', -1)), 0)
+        # 候选作业者必须都属于该 LOT 的业体，避免选了又查不到计划
+        for op in info.get('operators', []):
+            self.assertIn(op, ('op_a', 'op_b'))
 
     def test_multi_tenant_lot_with_operator_scoped(self):
         """同 LOT 多业体选作业者后：只返回该业体计划量，不跨业体合计。"""

@@ -534,6 +534,16 @@
                     }
                     lotPlanMissing = false;
                     const data = res.data;
+                    // 同 LOT 多业体且未定位时：先选作业者确定业体，数量/单价待重查，不跨业体合计
+                    if (data.need_tenant) {
+                        lotQtyLimit = null;
+                        const msg = `该 LOT 存在多个业体（${(data.tenants || []).join('、')}），请选择本次入库的作业者以确定业体`;
+                        if (!opts.silent) {
+                            const hintEl = document.getElementById('lot-hint');
+                            if (hintEl) { hintEl.textContent = msg; hintEl.style.display = 'block'; }
+                        }
+                        return {found: true, data: data, needTenant: true};
+                    }
                     // 记录该 LOT 的可入库上限与明细，用于提交前预校验
                     lotQtyLimit = (data.qty_limit === null || data.qty_limit === undefined) ? null : parseInt(data.qty_limit, 10);
                     lotQtyLimitSource = data.qty_limit_source || '';

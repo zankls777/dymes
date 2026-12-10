@@ -378,13 +378,20 @@
                     hint.style.display = 'block';
                     hint.className = 'alert alert-info py-2 px-3 mb-2 small';
                     let txt = `计划数量：${d.plan_qty || 0}　已生产入库数量：${d.inbound_qty || 0}`;
-                    if (lotLimit !== null) {
+                    // 同 LOT 多业体且未定位时：先选作业者确定业体，数量上限待重查
+                    if (d.need_tenant) {
+                        txt = `该 LOT 存在多个业体（${(d.tenants || []).join('、')}），请在上方选择本次包装的作业者以确定业体`;
+                        hint.className = 'alert alert-warning py-2 px-3 mb-2 small';
+                    }
+                    if (lotLimit !== null && !d.need_tenant) {
                         txt += `　可包装上限（${lotLimitSource || '计划数量'}−已包装 ${lotPackedQty}）：${lotLimit}`;
                     }
                     // 作业者候选：单人作业自动选中，多人作业提示手动选择包装归属
                     const opList = d.operators || [];
                     setOperatorOptions(opList, document.getElementById('f-operator').value);
-                    if (opList.length > 1) {
+                    if (d.need_tenant) {
+                        txt += `　（可选作业者：${opList.join('、') || '无'}）`;
+                    } else if (opList.length > 1) {
                         txt += `　生产作业者：${opList.join('、')}（多人作业，请选择本次包装的作业者）`;
                         hint.className = 'alert alert-warning py-2 px-3 mb-2 small';
                     } else if (opList.length === 1) {

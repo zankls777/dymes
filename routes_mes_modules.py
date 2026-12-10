@@ -376,19 +376,43 @@ def _operator_tenant(operator, candidates=None):
     return ''
 
 
-def _multi_tenant_lot_error(lot_no, tenant):
-    """同 LOT 多业体且未定位到具体业体时返回阻断提示，否则返回 None。
+def _multi_tenant_lot_tenants(lot_no, tenant):
+    """同 LOT 多业体且未定位到具体业体时返回候选业体列表，否则返回空列表。
 
     多业体同 LOT 的计划量不能跨业体合计（会把 20+200 误当成 220），
-    必须先由作业者（或显式业体参数）确定业体后再反查。
+    必须先由作业者（或显式业体参数）确定业体后再反查数量与单价。
     """
     if tenant:
-        return None
+        return []
     lot_tenants = _plan_tenants_for_lot(lot_no)
-    if len(lot_tenants) > 1:
-        return ('该 LOT 存在多个业体（%s），请先选择作业者或业体后再反查'
-                % '、'.join(lot_tenants))
-    return None
+    return lot_tenants if len(lot_tenants) > 1 else []
+
+
+def _all_operator_names(user, allowed_tenants=None):
+    """返回当前用户可见的全部作业者姓名（用于多业体未定位时的候选）。
+
+    allowed_tenants 非空时只保留所属业体交集中的作业者，保证选中的作业者
+    一定能定位到该 LOT 的某个业体，避免「选了却查不到计划」的死锁。
+    """
+    from models.user_info import UserInfo
+    from utils.tenant_scope import user_tenants
+    q = UserInfo.query.filter(UserInfo.is_operator.is_(True), UserInfo.is_active.is_(True))
+    rows = q.order_by(UserInfo.full_name.asc()).all()
+    if not getattr(user, 'is_admin', False):
+        allowed = set(_tenant_list(user))
+        if not allowed:
+            return []
+        rows = [u for u in rows if allowed & set(user_tenants(u))]
+    if allowed_tenants:
+        wanted = set(allowed_tenants)
+        rows = [u for u in rows if wanted & set(user_tenants(u))]
+    seen, names = set(), []
+    for u in rows:
+        name = (getattr(u, 'full_name', '') or getattr(u, 'username', '') or '').strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
 
 
 def _target_tenant(user, cfg, data=None, lot_no=None, current=''):
@@ -2082,10 +2106,13 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
         if getattr(user, 'is_admin', False):
             tenant = (request.args.get('tenant') or request.args.get('customer')
                       or tenant or _unique_plan_tenant(lot_no))
-        # 多业体同 LOT 未定位业体时阻断，禁止跨业体合计计划数量
-        multi_err = _multi_tenant_lot_error(lot_no, tenant) if from_plan else None
-        if multi_err:
-            return jsonify({'success': False, 'found': False, 'message': multi_err}), 400
+        # 多业体同 LOT 未定位业体时：不跨业体合计数量，返回候选业体/作业者由用户先选
+        multi_tenants = _multi_tenant_lot_tenants(lot_no, tenant) if from_plan else []
+        if multi_tenants:
+            return jsonify({'success': True, 'found': True,
+                            'data': {'need_tenant': True, 'tenants': multi_tenants,
+                                     'operators': _all_operator_names(user, multi_tenants),
+                                     'plan_qty': 0, 'qty': 0, 'unit_price': 0}})
 
         # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
         # 计划登录页数据源 lot_login_info 为共享主数据，不做业体过滤
@@ -2183,10 +2210,14 @@ def quality_lot_lookup():
     if getattr(user, 'is_admin', False):
         tenant = (request.args.get('tenant') or request.args.get('customer')
                   or tenant or _unique_plan_tenant(lot_no))
-    # 多业体同 LOT 未定位业体时阻断，禁止跨业体合计计划数量
-    multi_err = _multi_tenant_lot_error(lot_no, tenant)
-    if multi_err:
-        return jsonify({'success': False, 'found': False, 'message': multi_err}), 400
+    # 多业体同 LOT 未定位业体时：不跨业体合计数量，返回候选业体/作业者由用户先选
+    multi_tenants = _multi_tenant_lot_tenants(lot_no, tenant)
+    if multi_tenants:
+        return jsonify({'success': True, 'found': True,
+                        'data': {'need_tenant': True, 'tenants': multi_tenants,
+                                 'operators': _all_operator_names(user, multi_tenants),
+                                 'plan_qty': 0, 'qty': 0,
+                                 'pack_qty_limit': 0, 'inbound_qty': 0}})
 
     from app_factory import db
     from models.production_inbound import ProductionInbound
