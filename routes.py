@@ -19156,7 +19156,14 @@ def material_inbound():
         return redirect(url_for('main.login', next=request.url))
     if not check_permission(session.get('user_id'), 'can_material_inbound'):
         return forbidden_page('您没有资材入库页面的访问权限')
-    return render_template('material_inbound.html')
+    uid = session.get('user_id')
+    # 显式计算按钮级权限并传入模板，避免 session 中 user_permissions 缺失或过期导致按钮误显
+    perms = {
+        'can_scan': check_permission(uid, 'can_material_inbound_scan'),
+        'can_submit': check_permission(uid, 'can_material_inbound_submit'),
+        'can_revoke': check_permission(uid, 'can_material_inbound_revoke'),
+    }
+    return render_template('material_inbound.html', **perms)
 
 
 @main_bp.route('/material/inbound_daily/data', methods=['GET'])

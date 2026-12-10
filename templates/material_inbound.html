@@ -119,9 +119,10 @@
     {% include '_navbar.html' %}
     {% set permissions = session.get('user_permissions', {}) %}
     {% set is_admin = session.get('is_admin') %}
-    {% set can_scan = is_admin or permissions.get('can_material_inbound_scan') %}
-    {% set can_submit = is_admin or permissions.get('can_material_inbound_submit') %}
-    {% set can_revoke = is_admin or permissions.get('can_material_inbound_revoke') %}
+    {# 权限值由后端路由显式计算并传入；下方 fallback 仅为兼容未走新路由的渲染场景 #}
+    {% set can_scan = can_scan if can_scan is defined else (is_admin or permissions.get('can_material_inbound_scan')) %}
+    {% set can_submit = can_submit if can_submit is defined else (is_admin or permissions.get('can_material_inbound_submit')) %}
+    {% set can_revoke = can_revoke if can_revoke is defined else (is_admin or permissions.get('can_material_inbound_revoke')) %}
 
     <div class="container-fluid mt-4">
         <div class="page-head d-flex justify-content-center align-items-center flex-wrap gap-2 mb-1">
@@ -321,6 +322,8 @@
         var CSRF = document.querySelector('meta[name="csrf-token"]');
         CSRF = CSRF ? CSRF.getAttribute('content') : '';
         var CAN_REVOKE = {{ 'true' if can_revoke else 'false' }};
+        // 清单栏「入库 / 补录」按钮：复用「提交入库」权限，与核对面板提交按钮、后端 submit 接口一致
+        var CAN_SUBMIT = {{ 'true' if can_submit else 'false' }};
         var SCAN_AUTO_ENTER_MS = 400;   // 扫描头输入静止判定时间（毫秒）
         var items = [];
         var selected = null;
@@ -506,7 +509,7 @@
             html += '<td class="text-center">' + esc(it.inbound_at) + '</td>';
             html += '<td class="text-center">' + esc(it.inbound_by_name) + '</td>';
             html += '<td class="text-center text-nowrap">';
-            if (!done) {
+            if (!done && CAN_SUBMIT) {
                 // 未入库 / 入库不足：均可点击入库（入库不足会累加补录）
                 html += '<button class="btn btn-primary btn-sm py-0 px-2 me-1 btn-pick" data-id="' + it.id + '"><i class="fa fa-hand-pointer-o"></i> ' + (short ? '补录' : '入库') + '</button>';
             }
@@ -559,7 +562,7 @@
                 }
                 html += '<span class="ms-2 small"><i class="fa fa-map-marker text-danger"></i> ' + esc(it.location || '未填写') + '</span></div>';
                 html += '<div class="text-end text-nowrap">' + statusPill(it.status);
-                if (!done) { html += '<span class="btn btn-success btn-sm py-0 px-2 ms-2"><i class="fa fa-check"></i> ' + (short ? '补录' : '选择') + '</span>'; }
+                if (!done && CAN_SUBMIT) { html += '<span class="btn btn-success btn-sm py-0 px-2 ms-2"><i class="fa fa-check"></i> ' + (short ? '补录' : '选择') + '</span>'; }
                 html += '</div></div>';
                 if (it.remark) { html += '<div class="small text-muted mt-1 text-start"><i class="fa fa-comment-o me-1"></i>' + esc(it.remark) + '</div>'; }
                 html += '</div>';
@@ -583,6 +586,7 @@
 
         // ---------------- 核对面板 ----------------
         function selectItem(id) {
+            if (!CAN_SUBMIT) { toast('您没有提交入库的权限', false); return; }
             var it = items.find(function (x) { return String(x.id) === String(id); });
             if (!it) { return; }
             selected = it;
@@ -643,33 +647,37 @@
             if (selected) { document.getElementById('panelInboundQty').value = selected.quantity; }
         });
 
-        document.getElementById('btnSubmit').addEventListener('click', function () {
-            if (!selected) { toast('请先选择要入库的明细', false); return; }
-            var qty = document.getElementById('panelInboundQty').value;
-            if (qty === '' || parseInt(qty, 10) < 0) { toast('实收数量必须为非负整数', false); return; }
-            var btn = this;
-            btn.disabled = true;
-            postJSON('{{ url_for("main.material_inbound_submit") }}', { id: selected.id, inbound_qty: qty })
-                .then(function (res) {
-                    btn.disabled = false;
-                    if (res.success) {
-                        var it = res.item || {};
-                        if (it.status === 'short') {
-                            var lack = Math.max(0, (it.quantity || 0) - (it.inbound_qty || 0));
-                            toast('入库不足：已入库 ' + (it.inbound_qty || 0) + '/' + (it.quantity || 0) + '，还差 ' + lack + ' 件，请继续找货', false);
+        // 无权限时模板渲染的是无 id 的禁用按钮，需判空避免脚本中断后续初始化
+        var btnSubmit = document.getElementById('btnSubmit');
+        if (btnSubmit) {
+            btnSubmit.addEventListener('click', function () {
+                if (!selected) { toast('请先选择要入库的明细', false); return; }
+                var qty = document.getElementById('panelInboundQty').value;
+                if (qty === '' || parseInt(qty, 10) < 0) { toast('实收数量必须为非负整数', false); return; }
+                var btn = this;
+                btn.disabled = true;
+                postJSON('{{ url_for("main.material_inbound_submit") }}', { id: selected.id, inbound_qty: qty })
+                    .then(function (res) {
+                        btn.disabled = false;
+                        if (res.success) {
+                            var it = res.item || {};
+                            if (it.status === 'short') {
+                                var lack = Math.max(0, (it.quantity || 0) - (it.inbound_qty || 0));
+                                toast('入库不足：已入库 ' + (it.inbound_qty || 0) + '/' + (it.quantity || 0) + '，还差 ' + lack + ' 件，请继续找货', false);
+                            } else {
+                                toast('入库成功', true);
+                            }
+                            closePanel();
+                            scanInput.value = '';
+                            lastScan = '';
+                            doQuery();
                         } else {
-                            toast('入库成功', true);
+                            toast(res.error || '提交失败', false);
                         }
-                        closePanel();
-                        scanInput.value = '';
-                        lastScan = '';
-                        doQuery();
-                    } else {
-                        toast(res.error || '提交失败', false);
-                    }
-                })
-                .catch(function (err) { btn.disabled = false; toast('提交失败：' + netErrText(err), false); });
-        });
+                    })
+                    .catch(function (err) { btn.disabled = false; toast('提交失败：' + netErrText(err), false); });
+            });
+        }
 
         // ---------------- 优博讯 DT40 扫描头（Android / WebView，TextBox 键盘模拟模式） ----------------
         // DT40 需在「扫描设置 → Output Settings」开启「Scan to input field」并关闭「Broadcast Intent」，
