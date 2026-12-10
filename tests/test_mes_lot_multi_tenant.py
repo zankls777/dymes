@@ -174,6 +174,25 @@ class MesLotMultiTenantTestCase(unittest.TestCase):
         self.assertEqual(float(rows['op_a']['price']), 1.0)
         self.assertEqual(float(rows['op_b']['price']), 2.0)
 
+    def test_multi_tenant_lot_requires_operator(self):
+        """同 LOT 多业体未选作业者：反查被阻断，提示先选作业者，禁止合计 220。"""
+        r = self.client_admin.get(PROD_LOOKUP, query_string={'lot_no': LOT})
+        self.assertEqual(r.status_code, 400, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertFalse(body.get('found', False))
+        self.assertIn('作业者', body.get('message', ''))
+
+    def test_multi_tenant_lot_with_operator_scoped(self):
+        """同 LOT 多业体选作业者后：只返回该业体计划量，不跨业体合计。"""
+        r = self.client_admin.get(PROD_LOOKUP, query_string={
+            'lot_no': LOT, 'operator': 'op_b'})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertTrue(body.get('found'), body)
+        info = body.get('data', {})
+        # B 业体计划 200，不应出现 A 的 20 相加的 220
+        self.assertEqual(int(info.get('qty', -1)), 200)
+
     def test_production_lookup_scoped_by_operator_tenant(self):
         """LOT 反查带 operator 时只统计本业体已入库数量。"""
         # A 业体已入库 30，B 业体已入库 5

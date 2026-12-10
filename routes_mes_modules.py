@@ -376,6 +376,21 @@ def _operator_tenant(operator, candidates=None):
     return ''
 
 
+def _multi_tenant_lot_error(lot_no, tenant):
+    """同 LOT 多业体且未定位到具体业体时返回阻断提示，否则返回 None。
+
+    多业体同 LOT 的计划量不能跨业体合计（会把 20+200 误当成 220），
+    必须先由作业者（或显式业体参数）确定业体后再反查。
+    """
+    if tenant:
+        return None
+    lot_tenants = _plan_tenants_for_lot(lot_no)
+    if len(lot_tenants) > 1:
+        return ('该 LOT 存在多个业体（%s），请先选择作业者或业体后再反查'
+                % '、'.join(lot_tenants))
+    return None
+
+
 def _target_tenant(user, cfg, data=None, lot_no=None, current=''):
     """计算本次写入应归属的业体（始终返回单个业体值）。
 
@@ -2067,6 +2082,10 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
         if getattr(user, 'is_admin', False):
             tenant = (request.args.get('tenant') or request.args.get('customer')
                       or tenant or _unique_plan_tenant(lot_no))
+        # 多业体同 LOT 未定位业体时阻断，禁止跨业体合计计划数量
+        multi_err = _multi_tenant_lot_error(lot_no, tenant) if from_plan else None
+        if multi_err:
+            return jsonify({'success': False, 'found': False, 'message': multi_err}), 400
 
         # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
         # 计划登录页数据源 lot_login_info 为共享主数据，不做业体过滤
@@ -2164,6 +2183,10 @@ def quality_lot_lookup():
     if getattr(user, 'is_admin', False):
         tenant = (request.args.get('tenant') or request.args.get('customer')
                   or tenant or _unique_plan_tenant(lot_no))
+    # 多业体同 LOT 未定位业体时阻断，禁止跨业体合计计划数量
+    multi_err = _multi_tenant_lot_error(lot_no, tenant)
+    if multi_err:
+        return jsonify({'success': False, 'found': False, 'message': multi_err}), 400
 
     from app_factory import db
     from models.production_inbound import ProductionInbound
