@@ -31,7 +31,15 @@
                     <div class="card-header">
                         <div class="d-flex justify-content-between align-items-center">
                             <h5 class="card-title mb-0"><i class="fa fa-check-square-o mr-1 text-primary"></i>{{ page_title }}</h5>
-                            <div class="d-flex gap-2">
+                            <div class="d-flex gap-2 flex-wrap">
+                                {# 手机填报入口：一线员工可直接打开该轻量页面，链接可复制分享 #}
+                                <a class="btn btn-outline-primary" id="btn-mobile-entry"
+                                   href="{{ url_for('mes_mod.quality_mobile_page') }}">
+                                    <i class="fa fa-mobile fa-lg mr-1" aria-hidden="true"></i> 手机填报
+                                </a>
+                                <button type="button" class="btn btn-outline-secondary" id="btn-copy-mobile" title="复制手机填报链接，便于发送到手机或分享">
+                                    <i class="fa fa-share-alt mr-1" aria-hidden="true"></i> 复制链接
+                                </button>
                                 {% if can_add %}
                                 <button type="button" class="btn btn-primary" id="btn-add">
                                     <i class="fa fa-plus mr-1"></i> 新增
@@ -334,6 +342,11 @@
             };
             if (!lot) { resetLimit(); if (!opts.silent) hint.style.display = 'none'; return Promise.resolve({found: false, message: ''}); }
             const qs = new URLSearchParams({lot_no: lot});
+            // 传入所选作业者：同一 LOT 多业体作业时，后端据此定位作业人所属业体，
+            // 保证反查到的作业者清单、数量上限与单价都属于本业体
+            const selOp = (opts.operator !== undefined)
+                ? opts.operator : document.getElementById('f-operator').value;
+            if (selOp) qs.set('operator', selOp);
             // 编辑时排除当前记录自身，否则该记录已包装的数量会把剩余额度吃成 0
             const excludeId = opts.excludeId !== undefined
                 ? opts.excludeId : document.getElementById('f-id').value;
@@ -486,6 +499,10 @@
             if (e.key === 'Enter') { e.preventDefault(); lookupLot(); }
         });
         document.getElementById('f-lot').addEventListener('change', lookupLot);
+        // 作业者变化时重新反查：同一 LOT 多业体作业，切换作业人需按新业体刷新数量上限与价格
+        document.getElementById('f-operator').addEventListener('change', () => {
+            if (document.getElementById('f-lot').value.trim()) lookupLot();
+        });
         document.getElementById('btn-save').addEventListener('click', save);
         const btnExport = document.getElementById('btn-export');
         if (btnExport) btnExport.addEventListener('click', () => {
@@ -511,6 +528,28 @@
         // 日期筛选默认取当天
         document.getElementById('filter-date-from').value = today();
         document.getElementById('filter-date-to').value = today();
+
+        // 复制手机填报链接：优先 Clipboard API，内网 http/旧浏览器回退到临时 textarea
+        document.getElementById('btn-copy-mobile').addEventListener('click', async () => {
+            const url = document.getElementById('btn-mobile-entry').href;
+            let ok = false;
+            try {
+                await navigator.clipboard.writeText(url);
+                ok = true;
+            } catch (err) {
+                const ta = document.createElement('textarea');
+                ta.value = url;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+                document.body.removeChild(ta);
+            }
+            alert(ok ? '手机填报链接已复制，可直接发送到手机或分享：\n' + url
+                     : '复制失败，请手动复制以下链接：\n' + url);
+        });
+
         load(1);
     })();
     </script>

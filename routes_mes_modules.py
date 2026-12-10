@@ -350,12 +350,39 @@ def _resolve_lot_tenant(user, lot_no):
     return lot_tenants[0] if lot_tenants else tenants[0]
 
 
+def _operator_tenant(operator, candidates=None):
+    """按作业人姓名解析其所属业体。
+
+    同一 LOT 允许被多个业体同时作业，生产/品质记录必须按「作业人」归属业体，
+    否则会串到首个业体。此处用作业人账号的 tenant_scope/tenant 匹配：
+        candidates 非空时仅在候选集合内取（保证不越界到未授权业体）；
+        多业体账号在候选内取首个命中。
+    未找到作业人或无法匹配时返回空串，由调用方回退既有推导口径。
+    """
+    name = (operator or '').strip()
+    if not name:
+        return ''
+    from models.user_info import UserInfo
+    from utils.tenant_scope import user_tenants
+    # 作业人姓名可能是 full_name 或 username，二者都匹配以兼容历史数据
+    rows = UserInfo.query.filter(
+        db_or(UserInfo.full_name == name, UserInfo.username == name)
+    ).all()
+    allowed = set(candidates or [])
+    for u in rows:
+        for t in user_tenants(u):
+            if not allowed or t in allowed:
+                return t
+    return ''
+
+
 def _target_tenant(user, cfg, data=None, lot_no=None, current=''):
     """计算本次写入应归属的业体（始终返回单个业体值）。
 
     非管理员（多业体账号在授权集合内选择，绝不越界）：
         计划登录——表单业体在范围内则采用，其次沿用记录原业体，最后回退首个授权业体；
-        生产/品质——优先沿用记录原业体，其次按 LOT 计划记录推导范围内唯一业体，最后回退首个。
+        生产/品质——优先沿用记录原业体，其次按作业人所属业体，
+                    再次按 LOT 计划记录推导范围内唯一业体，最后回退首个。
     管理员：计划登录取表单业体，生产/品质按 LOT 计划记录推导（唯一才采用）。
     """
     if not cfg.get('tenant_field'):
@@ -373,15 +400,26 @@ def _target_tenant(user, cfg, data=None, lot_no=None, current=''):
             if current in tenants:
                 return current
             return tenants[0]
+        # 生产/品质：多业体同 LOT 时按作业人所属业体归属，避免全部串到首个业体
+        op_tenant = _operator_tenant(data.get('operator'), tenants)
+        if op_tenant and op_tenant != current:
+            # 作业人业体明确且与原记录不同（含新建/换作业人），以作业人业体为准
+            return op_tenant
         if current in tenants:
             return current
+        if op_tenant:
+            return op_tenant
         lot_tenants = _plan_tenants_for_lot(lot_no or (data.get('lot_no') or ''), tenants)
         if lot_tenants:
             # 同一 LOT 在多个授权业体都有计划时，与反查口径保持一致，取最早计划所属业体
             return lot_tenants[0]
         return tenants[0]
+    # 管理员：计划登录取表单业体；生产/品质优先按作业人所属业体，其次取 LOT 计划唯一业体
     if cfg.get('tenant_field') == 'customer':
         return (data.get('customer') or '').strip()
+    op_tenant = _operator_tenant(data.get('operator'))
+    if op_tenant:
+        return op_tenant
     return _unique_plan_tenant(lot_no or (data.get('lot_no') or ''))
 
 
@@ -2019,10 +2057,16 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
         # 业体归属：多业体账号在授权集合内定位该 LOT 的计划业体
         tenant = _resolve_lot_tenant(user, lot_no)
+        # 生产入库：同一 LOT 多业体作业时按所选作业人确定业体，保证单价与数量取本业体
+        if from_plan:
+            op_tenant = _operator_tenant(request.args.get('operator'),
+                                         _tenant_list(user) or None)
+            if op_tenant:
+                tenant = op_tenant
         # 管理员默认不限业体；指定业体或 LOT 计划只有唯一业体时按该业体取价
         if getattr(user, 'is_admin', False):
             tenant = (request.args.get('tenant') or request.args.get('customer')
-                      or _unique_plan_tenant(lot_no))
+                      or tenant or _unique_plan_tenant(lot_no))
 
         # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
         # 计划登录页数据源 lot_login_info 为共享主数据，不做业体过滤
@@ -2112,6 +2156,14 @@ def quality_lot_lookup():
         return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
     # 业体归属：多业体账号在授权集合内定位该 LOT 的计划业体
     tenant = _resolve_lot_tenant(user, lot_no)
+    # 同一 LOT 多业体作业时按所选作业人确定业体，保证作业者清单与数量上限取本业体
+    op_tenant = _operator_tenant(request.args.get('operator'),
+                                 _tenant_list(user) or None)
+    if op_tenant:
+        tenant = op_tenant
+    if getattr(user, 'is_admin', False):
+        tenant = (request.args.get('tenant') or request.args.get('customer')
+                  or tenant or _unique_plan_tenant(lot_no))
 
     from app_factory import db
     from models.production_inbound import ProductionInbound

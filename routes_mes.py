@@ -330,6 +330,8 @@ def _build_settlement(date_from, date_to, operator=None,
             仅有计划的 LOT 补一行（作业者为空），保证进度可见。
     """
     from models.plan_login import PlanLogin
+    from models.production_inbound import ProductionInbound
+    from models.quality_check import QualityCheck
     from app_factory import db
 
     # 计划数量属于 LOT 主数据，不应被结算日期裁剪：
@@ -345,6 +347,26 @@ def _build_settlement(date_from, date_to, operator=None,
     for pno, lot, cust in plan_tenant_rows:
         key = ((pno or '').strip(), (lot or '').strip())
         plan_tenant_map.setdefault(key, (cust or '').strip())
+    # 作业人级业体：同一 LOT 可被多个业体同时作业，生产/品质记录按其 tenant 列归属。
+    # 结算时按 (品番, LOT, 作业者) 精确定位业体，避免全部串到该 LOT 的首个计划业体。
+    op_tenant_map = {}
+    for Model in (ProductionInbound, QualityCheck):
+        for pno, lot, op, tn in db.session.query(
+                Model.pno, Model.lot_no, Model.operator, Model.tenant).all():
+            name = (op or '').strip()
+            if not name:
+                continue
+            key = ((pno or '').strip(), (lot or '').strip(), name)
+            op_tenant_map.setdefault(key, (tn or '').strip())
+
+    def _row_tenant(pno, lot, op=''):
+        """定位某行业体：优先 (品番,LOT,作业者)，回退 (品番,LOT) 计划业体。"""
+        if op:
+            t = op_tenant_map.get((pno, lot, op))
+            if t:
+                return t
+        return plan_tenant_map.get((pno, lot), '')
+
     prod_group = _prod_group(date_from, date_to)
     pack_records = _pack_records(date_from, date_to, pack_from, pack_to)
 
@@ -357,13 +379,13 @@ def _build_settlement(date_from, date_to, operator=None,
     price_info = _pno_price_info_map(pnos)
     remark_map = _lot_remark_map(date_from, date_to)
 
-    def _tenant_ok(pno, lot):
-        """业体过滤/隔离：以计划登录业体为准，空白计划归属未知业体。
+    def _tenant_ok(pno, lot, op=''):
+        """业体过滤/隔离：按作业人优先、计划登录兜底定位业体。
 
         allowed_tenants 非空表示当前账号受限（多业体账号的白名单）；
         tenant 是页面手动筛选值。两者同时生效。
         """
-        t = plan_tenant_map.get((pno, lot), '')
+        t = _row_tenant(pno, lot, op)
         if allowed_tenants and t not in allowed_tenants:
             return False
         if tenant and t != tenant:
@@ -372,7 +394,7 @@ def _build_settlement(date_from, date_to, operator=None,
 
     def _keep(pno, op, lot=''):
         """行级过滤：业体、作业者。"""
-        if not _tenant_ok(pno, lot):
+        if not _tenant_ok(pno, lot, op):
             return False
         return not operator or (op or '') == operator
 
@@ -389,7 +411,7 @@ def _build_settlement(date_from, date_to, operator=None,
 
     def _base_row(pno, lot, op):
         """构造一行公共字段：数量/金额由调用方按记录覆盖。"""
-        row_tenant = plan_tenant_map.get((pno, lot), '')
+        row_tenant = _row_tenant(pno, lot, op)
         base_price, currency = price_info.get((pno, row_tenant)) or price_info.get((pno, ''), (0.0, 'CNY'))
         # 计划量跨期取全量，保证「11月计划、12月包装」的 LOT 仍能显示计划数量
         plan_qty = int(plan_map_all.get((pno, lot), 0))
