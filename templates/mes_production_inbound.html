@@ -430,31 +430,47 @@
         // 作业者 -> 所属班组 映射（用于下拉候选展示部门后缀）
         let operatorTeamMap = {};
 
-        // 加载作业者下拉候选（姓名 + 所属部门）
+        // 渲染作业者下拉候选（list 为 [{name, team}]），并维护班组映射与筛选下拉
+        function renderOperatorOptions(items, keep) {
+            const current = keep === undefined ? operatorEl.value : (keep || '');
+            operatorTeamMap = {};
+            const opts = ['<option value="">请选择作业者</option>'];
+            (items || []).forEach(it => {
+                operatorTeamMap[it.name] = it.team || '';
+                opts.push(`<option value="${esc(it.name)}">${esc(it.name)}${it.team ? '（' + esc(it.team) + '）' : ''}</option>`);
+            });
+            // 编辑/已选值不在候选内时保留该项，避免丢失历史值
+            if (current && !operatorTeamMap.hasOwnProperty(current)) {
+                opts.push(`<option value="${esc(current)}">${esc(current)}</option>`);
+            }
+            operatorEl.innerHTML = opts.join('');
+            operatorEl.value = current;
+            syncFilterOperators();
+        }
+
+        // 同步填充筛选区「作业人」下拉，与录入下拉候选一致
+        function syncFilterOperators() {
+            const filterOp = document.getElementById('filter-operator');
+            if (filterOp) {
+                filterOp.innerHTML = '<option value="">全部作业人</option>'
+                    + Object.keys(operatorTeamMap)
+                        .map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+            }
+        }
+
+        // 加载全量作业者下拉候选（姓名 + 所属部门），作为未输入 LOT 时的默认候选
         function loadOperators() {
             return fetch(API + '/operators')
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success) return;
-                    operatorTeamMap = {};
-                    const opts = ['<option value="">请选择作业者</option>'];
-                    res.items.forEach(it => {
-                        operatorTeamMap[it.name] = it.team || '';
-                        opts.push(`<option value="${esc(it.name)}">${esc(it.name)}${it.team ? '（' + esc(it.team) + '）' : ''}</option>`);
-                    });
-                    operatorEl.innerHTML = opts.join('');
+                    renderOperatorOptions(res.items, operatorEl.value);
                     // 候选加载晚于弹窗打开时：新增且未选作业者，仅当当前账号是候选成员才补默认值
                     if (!operatorEl.value
                         && document.getElementById('f-id').value === ''
                         && document.getElementById('item-modal').classList.contains('show')
                         && operatorTeamMap.hasOwnProperty(DEFAULT_OPERATOR)) {
                         setOperator(DEFAULT_OPERATOR);
-                    }
-                    // 同步填充筛选区「作业人」下拉，与录入下拉候选一致
-                    const filterOp = document.getElementById('filter-operator');
-                    if (filterOp) {
-                        filterOp.innerHTML = '<option value="">全部作业人</option>'
-                            + res.items.map(it => `<option value="${esc(it.name)}">${esc(it.name)}</option>`).join('');
                     }
                 })
                 .catch(() => {});
@@ -541,6 +557,7 @@
                         if (!opts.silent) {
                             const hintEl = document.getElementById('lot-hint');
                             if (hintEl) { hintEl.textContent = msg; hintEl.style.display = 'block'; }
+                            renderOperatorOptions(data.tenant_operators || [], opts.keepOperator ? operatorEl.value : '');
                         }
                         return {found: true, data: data, needTenant: true};
                     }
@@ -550,6 +567,8 @@
                     lotPlanTotal = parseInt(data.plan_total, 10) || 0;
                     lotUsedQty = parseInt(data.used_qty, 10) || 0;
                     if (opts.silent) return {found: true, data: data};
+                    // 按该 LOT 的计划业体重建作业者下拉，过滤掉非本业体作业者
+                    renderOperatorOptions(data.tenant_operators || [], opts.keepOperator ? operatorEl.value : '');
                     document.getElementById('f-pno').value = data.pno || '';
                     document.getElementById('f-vehicle').value = data.vehicle_type || '';
                     if ((parseInt(document.getElementById('f-qty').value, 10) || 0) === 0) {
@@ -703,7 +722,7 @@
         document.getElementById('f-multiplier').addEventListener('input', refreshFinalPrice);
         // 作业者变化时重新反查（倍数规则按作业者匹配）
         operatorEl.addEventListener('change', () => {
-            if (document.getElementById('f-lot').value.trim()) lookupLot();
+            if (document.getElementById('f-lot').value.trim()) lookupLot({keepOperator: true});
         });
         const btnExport = document.getElementById('btn-export');
         if (btnExport) btnExport.addEventListener('click', () => {

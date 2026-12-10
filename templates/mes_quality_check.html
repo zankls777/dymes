@@ -283,13 +283,20 @@
             ul.innerHTML = html;
         }
 
-        // 重建「作业者」下拉：候选来自该 LOT 的生产入库记录；
-        // 保留当前值，历史值不在候选里时也补一个选项，避免编辑时丢失
+        // 重建「作业者」下拉：候选来自该 LOT 计划业体下的作业者账号；
+        // 兼容字符串数组与 [{name, team}]，保留当前值，历史值不在候选时也补选项避免编辑丢失
         function setOperatorOptions(list, keep) {
             const sel = document.getElementById('f-operator');
             const cur = (keep === undefined) ? sel.value : (keep || '');
-            const names = Array.from(new Set((list || []).filter(Boolean)));
-            if (cur && names.indexOf(cur) === -1) names.unshift(cur);
+            const names = [], labels = {};
+            (list || []).forEach(it => {
+                const name = (typeof it === 'string') ? it : (it && it.name);
+                if (!name || names.indexOf(name) !== -1) return;
+                names.push(name);
+                const team = (typeof it === 'string') ? '' : (it && it.team);
+                labels[name] = name + (team ? '（' + team + '）' : '');
+            });
+            if (cur && names.indexOf(cur) === -1) { names.unshift(cur); labels[cur] = cur; }
             sel.innerHTML = '';
             const mkOpt = (v, label) => {
                 const o = document.createElement('option');
@@ -298,7 +305,7 @@
                 sel.appendChild(o);
             };
             mkOpt('', '未指定');
-            names.forEach(n => mkOpt(n, n));
+            names.forEach(n => mkOpt(n, labels[n] || n));
             sel.value = cur;
         }
 
@@ -386,17 +393,18 @@
                     if (lotLimit !== null && !d.need_tenant) {
                         txt += `　可包装上限（${lotLimitSource || '计划数量'}−已包装 ${lotPackedQty}）：${lotLimit}`;
                     }
-                    // 作业者候选：单人作业自动选中，多人作业提示手动选择包装归属
-                    const opList = d.operators || [];
+                    // 作业者候选：按该 LOT 计划业体过滤后的账号（仅显示该业体作业者）
+                    const opList = d.tenant_operators || [];
+                    const opNames = opList.map(o => (typeof o === 'string') ? o : o.name);
                     setOperatorOptions(opList, document.getElementById('f-operator').value);
                     if (d.need_tenant) {
-                        txt += `　（可选作业者：${opList.join('、') || '无'}）`;
-                    } else if (opList.length > 1) {
-                        txt += `　生产作业者：${opList.join('、')}（多人作业，请选择本次包装的作业者）`;
+                        txt += `　（可选作业者：${opNames.join('、') || '无'}）`;
+                    } else if (opNames.length > 1) {
+                        txt += `　作业者：${opNames.join('、')}（多人作业，请选择本次包装的作业者）`;
                         hint.className = 'alert alert-warning py-2 px-3 mb-2 small';
-                    } else if (opList.length === 1) {
-                        document.getElementById('f-operator').value = opList[0];
-                        txt += `　生产作业者：${opList[0]}`;
+                    } else if (opNames.length === 1) {
+                        document.getElementById('f-operator').value = opNames[0];
+                        txt += `　作业者：${opNames[0]}`;
                     }
                     hint.textContent = txt;
                     return {found: true, data: d};

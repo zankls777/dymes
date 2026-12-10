@@ -217,6 +217,22 @@ class MesLotMultiTenantTestCase(unittest.TestCase):
         self.assertTrue(resp_a.get('success', True), resp_a)
         self.assertNotIn('error', resp_a)
 
+    def test_operator_candidates_filtered_by_plan_tenant(self):
+        """计划已分配业体：反查作业者候选仅含该业体作业者，不显示其他业体人员。"""
+        # 新建仅 A 业体计划的 LOT
+        db.session.add(PlanLogin(plan_date=date(2026, 12, 10), pno=PNO,
+                                 lot_no='LOT-ONLY-A', plan_qty=50, customer='A'))
+        db.session.commit()
+
+        for url in (PROD_LOOKUP, QUALITY_LOOKUP):
+            r = self.client_admin.get(url, query_string={'lot_no': 'LOT-ONLY-A'})
+            self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+            info = r.get_json().get('data', {})
+            ops = info.get('tenant_operators', [])
+            names = [o.get('name') if isinstance(o, dict) else o for o in ops]
+            self.assertIn('op_a', names, (url, info))
+            self.assertNotIn('op_b', names, (url, info))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

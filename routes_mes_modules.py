@@ -388,11 +388,12 @@ def _multi_tenant_lot_tenants(lot_no, tenant):
     return lot_tenants if len(lot_tenants) > 1 else []
 
 
-def _all_operator_names(user, allowed_tenants=None):
-    """返回当前用户可见的全部作业者姓名（用于多业体未定位时的候选）。
+def _all_operator_names(user, allowed_tenants=None, with_team=False):
+    """返回当前用户可见的作业者候选（用于业体定位/按计划业体过滤）。
 
     allowed_tenants 非空时只保留所属业体交集中的作业者，保证选中的作业者
     一定能定位到该 LOT 的某个业体，避免「选了却查不到计划」的死锁。
+    with_team=True 时返回 [{'name':..., 'team':...}, ...]，否则返回姓名字符串列表。
     """
     from models.user_info import UserInfo
     from utils.tenant_scope import user_tenants
@@ -406,13 +407,17 @@ def _all_operator_names(user, allowed_tenants=None):
     if allowed_tenants:
         wanted = set(allowed_tenants)
         rows = [u for u in rows if wanted & set(user_tenants(u))]
-    seen, names = set(), []
+    seen, result = set(), []
     for u in rows:
         name = (getattr(u, 'full_name', '') or getattr(u, 'username', '') or '').strip()
-        if name and name not in seen:
-            seen.add(name)
-            names.append(name)
-    return names
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if with_team:
+            result.append({'name': name, 'team': (u.department or '').strip()})
+        else:
+            result.append(name)
+    return result
 
 
 def _target_tenant(user, cfg, data=None, lot_no=None, current=''):
@@ -2112,6 +2117,7 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             return jsonify({'success': True, 'found': True,
                             'data': {'need_tenant': True, 'tenants': multi_tenants,
                                      'operators': _all_operator_names(user, multi_tenants),
+                                     'tenant_operators': _all_operator_names(user, multi_tenants, with_team=True),
                                      'plan_qty': 0, 'qty': 0, 'unit_price': 0}})
 
         # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
@@ -2159,6 +2165,14 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             data['qty_limit_source'] = source
             data['plan_total'] = detail.get('plan_total', 0)
             data['used_qty'] = detail.get('used', 0)
+
+        # 生产入库/品质：按该 LOT 的计划业体过滤作业者候选，
+        # 计划分配业体后仅显示该业体的作业者，避免跨业体人员出现在下拉
+        if from_plan:
+            lot_plan_tenants = _plan_tenants_for_lot(lot_no, _tenant_list(user) or None)
+            scope_tenants = [tenant] if tenant else lot_plan_tenants
+            data['tenant_operators'] = _all_operator_names(user, scope_tenants,
+                                                           with_team=True) if scope_tenants else []
 
         return jsonify({'success': True, 'found': True, 'data': data})
 
@@ -2216,6 +2230,7 @@ def quality_lot_lookup():
         return jsonify({'success': True, 'found': True,
                         'data': {'need_tenant': True, 'tenants': multi_tenants,
                                  'operators': _all_operator_names(user, multi_tenants),
+                                 'tenant_operators': _all_operator_names(user, multi_tenants, with_team=True),
                                  'plan_qty': 0, 'qty': 0,
                                  'pack_qty_limit': 0, 'inbound_qty': 0}})
 
@@ -2254,6 +2269,12 @@ def quality_lot_lookup():
     data['pack_qty_limit_source'] = source
     data['plan_total'] = detail.get('plan_total', 0)
     data['packed_qty'] = detail.get('used', 0)
+
+    # 作业者候选按该 LOT 计划业体过滤，计划分配业体后不显示其他业体作业者
+    lot_plan_tenants = _plan_tenants_for_lot(lot_no, _tenant_list(user) or None)
+    scope_tenants = [tenant] if tenant else lot_plan_tenants
+    data['tenant_operators'] = (_all_operator_names(user, scope_tenants, with_team=True)
+                                if scope_tenants else [])
 
     return jsonify({'success': True, 'found': True, 'data': data})
 
