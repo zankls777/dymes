@@ -76,13 +76,15 @@ class MesTenantIsolationTestCase(unittest.TestCase):
         self.ctx.pop()
 
     # ---------------- 辅助 ----------------
-    def _add_user(self, username, tenant=None, is_admin=False):
+    def _add_user(self, username, tenant=None, is_admin=False, tenants=None):
         user = UserInfo(
             username=username,
             password=generate_password_hash('test-password'),
             is_admin=is_admin,
             is_active=True,
             tenant=tenant,
+            # 可访问业体集合：多业体账号由 tenants 写入
+            tenant_scope=','.join(tenants) if tenants else None,
         )
         db.session.add(user)
         db.session.commit()
@@ -113,14 +115,14 @@ class MesTenantIsolationTestCase(unittest.TestCase):
         return client
 
     @staticmethod
-    def _payload(lot_no, customer='A', qty=10):
+    def _payload(lot_no, customer='A', qty=10, plan_date='2026-12-09'):
         return {
             'pno': 'P-001', 'lot_no': lot_no, 'plan_qty': qty,
-            'plan_date': '2026-12-09', 'customer': customer,
+            'plan_date': plan_date, 'customer': customer,
         }
 
-    def _create_plan(self, client, lot_no, customer, qty=10):
-        resp = client.post(PLAN_URL, json=self._payload(lot_no, customer, qty))
+    def _create_plan(self, client, lot_no, customer, qty=10, plan_date='2026-12-09'):
+        resp = client.post(PLAN_URL, json=self._payload(lot_no, customer, qty, plan_date))
         return resp.status_code, resp.get_json()
 
     # ---------------- 用例 ----------------
@@ -208,6 +210,61 @@ class MesTenantIsolationTestCase(unittest.TestCase):
         self.assertEqual({r['lot_no'] for r in items_a}, {'P-A'})
         self.assertEqual({r['lot_no'] for r in items_b}, {'P-B'})
         self.assertEqual({r['lot_no'] for r in items_admin}, {'P-A', 'P-B'})
+
+
+    def test_multi_tenant_user_scope(self):
+        """多业体账号：可见并可操作授权集合内的全部业体数据，集合外仍 404。"""
+        user = self._add_user('t_multi', tenant='A', tenants=['A', 'B'])
+        self._grant([user.id], ['can_mes_plan', 'can_mes_plan_add', 'can_mes_plan_edit'])
+        invalidate_user_permission_cache()
+        client = self._client_for(user)
+
+        self.assertEqual(self._create_plan(self.client_admin, 'LOT-MA', 'A')[0], 200)
+        self.assertEqual(self._create_plan(self.client_admin, 'LOT-MB', 'B')[0], 200)
+        self.assertEqual(self._create_plan(self.client_admin, 'LOT-MC', 'C')[0], 200)
+
+        items = client.get(PLAN_URL).get_json()['items']
+        self.assertEqual({r['lot_no'] for r in items}, {'LOT-MA', 'LOT-MB'})
+
+        # 多业体账号可在授权集合内选择业体登录
+        status, data = self._create_plan(client, 'LOT-MD', 'B')
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data['item']['customer'], 'B')
+
+        # 集合外业体记录仍按「不存在」处理
+        record_c = PlanLogin.query.filter_by(lot_no='LOT-MC').one()
+        payload = self._payload('LOT-MC', 'C', qty=99)
+        self.assertEqual(client.put(f'{PLAN_URL}/{record_c.id}', json=payload).status_code, 404)
+
+    def test_plan_pending_ignores_date_filter(self):
+        """计划页未完成数据不随日期筛选；完成后的记录才按日期过滤。"""
+        self.assertEqual(self._create_plan(self.client_admin, 'LOT-OLD-P', 'A',
+                                           plan_date='2020-01-01')[0], 200)
+        self.assertEqual(self._create_plan(self.client_admin, 'LOT-OLD-D', 'A',
+                                           plan_date='2020-01-01')[0], 200)
+        done = PlanLogin.query.filter_by(lot_no='LOT-OLD-D').one()
+        done.status = 'done'
+        db.session.commit()
+
+        resp = self.client_a.get(PLAN_URL + '?date_from=2026-12-09&date_to=2026-12-09')
+        lots = {r['lot_no'] for r in resp.get_json()['items']}
+        # pending 旧数据仍在列表中，done 旧数据被日期区间排除
+        self.assertIn('LOT-OLD-P', lots)
+        self.assertNotIn('LOT-OLD-D', lots)
+
+    def test_user_mgmt_multi_tenant_binding(self):
+        """用户管理接口：多业体绑定同时写入主业体与集合。"""
+        resp = self.client_admin.post('/api/user-mgmt/create', json={
+            'username': 't_scope_user', 'password': 'pass1234',
+            'tenants': ['A', 'B'],
+        })
+        body = resp.get_json()
+        self.assertEqual(resp.status_code, 200, body)
+        self.assertEqual(body['user']['tenants'], ['A', 'B'])
+
+        row = UserInfo.query.filter_by(username='t_scope_user').one()
+        self.assertEqual(row.tenant, 'A')
+        self.assertEqual(row.tenant_scope, 'A,B')
 
 
 if __name__ == '__main__':

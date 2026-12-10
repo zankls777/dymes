@@ -41,7 +41,7 @@
                         </div>
                     </div>
                     <div class="card-body">
-                        <!-- 筛选：日期区间 + 包装时间区间 + 关键字 + 作业者 + 客户 -->
+                        <!-- 筛选：日期区间 + 包装时间区间 + 关键字 + 作业者 + 业体 -->
                         <div class="row mb-3 g-2 align-items-end">
                             <div class="col-md-2">
                                 <label class="form-label small mb-1">开始日期</label>
@@ -68,12 +68,6 @@
                                 <label class="form-label small mb-1">作业者</label>
                                 <select class="form-select" id="filter-operator">
                                     <option value="">全部作业者</option>
-                                </select>
-                            </div>
-                            <div class="col-md-2">
-                                <label class="form-label small mb-1">客户</label>
-                                <select class="form-select" id="filter-customer">
-                                    <option value="">全部客户</option>
                                 </select>
                             </div>
                             <div class="col-md-2">
@@ -190,7 +184,6 @@
             const pt = document.getElementById('pack-to').value;     // 包装时间区间上界
             const kw = document.getElementById('filter-keyword').value.trim();
             const op = document.getElementById('filter-operator').value.trim();
-            const cu = document.getElementById('filter-customer').value.trim();
             const te = document.getElementById('filter-tenant').value.trim();
             if (df) qs.set('date_from', df);
             if (dt) qs.set('date_to', dt);
@@ -198,27 +191,21 @@
             if (pt) qs.set('pack_to', pt);
             if (kw) qs.set('keyword', kw);
             if (op) qs.set('operator', op);   // 作业者精确筛选
-            if (cu) qs.set('customer', cu);   // 客户精确筛选
             if (te) qs.set('tenant', te);     // 业体精确筛选
             return qs;
         }
 
-        // 加载筛选下拉选项（作业者 / 客户 / 业体）
+        // 加载筛选下拉选项（作业者 / 业体）
         function loadOptions() {
             fetch('/mes/api/settlement/options')
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success) return;
                     const opSel = document.getElementById('filter-operator');
-                    const cuSel = document.getElementById('filter-customer');
                     const teSel = document.getElementById('filter-tenant');
                     (res.operators || []).forEach(v => {
                         const o = document.createElement('option');
                         o.value = v; o.textContent = v; opSel.appendChild(o);
-                    });
-                    (res.customers || []).forEach(v => {
-                        const o = document.createElement('option');
-                        o.value = v; o.textContent = v; cuSel.appendChild(o);
                     });
                     (res.tenants || []).forEach(v => {
                         const o = document.createElement('option');
@@ -319,7 +306,6 @@
         document.getElementById('pack-from').addEventListener('change', load);
         document.getElementById('pack-to').addEventListener('change', load);
         document.getElementById('filter-operator').addEventListener('change', load);
-        document.getElementById('filter-customer').addEventListener('change', load);
         document.getElementById('filter-tenant').addEventListener('change', load);
         document.getElementById('btn-reset').addEventListener('click', () => {
             document.getElementById('date-from').value = '';
@@ -328,7 +314,6 @@
             document.getElementById('pack-to').value = '';
             document.getElementById('filter-keyword').value = '';
             document.getElementById('filter-operator').value = '';
-            document.getElementById('filter-customer').value = '';
             document.getElementById('filter-tenant').value = '';
             load();
         });

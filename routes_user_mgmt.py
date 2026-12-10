@@ -31,6 +31,7 @@ from models.rbac import UserGroup
 from models.system_setting import get_setting, set_setting
 from utils.permission_utils import check_permission
 from utils import rbac_service
+from utils.tenant_scope import apply_tenants, parse_tenants, user_tenants as _user_tenants
 
 user_mgmt_bp = Blueprint('user_mgmt', __name__, url_prefix='/api/user-mgmt')
 
@@ -92,6 +93,8 @@ def _user_to_dict(u, effective=None, group_names=None):
         'position': u.position or '',
         # 所属业体：MES 业务数据隔离依据，空串表示未绑定
         'tenant': u.tenant or '',
+        # 可访问业体集合：兼容单业体账号（为空时回退 tenant）
+        'tenants': _user_tenants(u),
         'is_admin': bool(u.is_admin),
         'is_active': bool(u.is_active),
         'is_operator': bool(u.is_operator),
@@ -158,15 +161,20 @@ def _merge_org_options(presets, used):
 
 
 def _tenant_options():
-    """业体下拉选项：客户主数据（复用为业体主数据）+ 用户表已绑定值。"""
+    """业体下拉选项：业体主数据（复用历史 Customer 模型）+ 用户表已绑定值。"""
     from models.customer import Customer
     presets = [name for (name,) in
                db.session.query(Customer.cust_name)
                .filter(Customer.is_active == True, Customer.cust_name.isnot(None),
                        Customer.cust_name != '')
                .order_by(Customer.sort_no.asc(), Customer.cust_name.asc()).all()]
-    return _merge_org_options(_clean_org_list(presets),
-                              _distinct_user_values(UserInfo.tenant))
+    # 用户已绑定的业体：同时收集主业体列与多业体集合列（逗号分隔需拆分）
+    used = list(_distinct_user_values(UserInfo.tenant))
+    for (scope,) in (db.session.query(UserInfo.tenant_scope)
+                     .filter(UserInfo.tenant_scope.isnot(None), UserInfo.tenant_scope != '')
+                     .all()):
+        used.extend(parse_tenants(scope))
+    return _merge_org_options(_clean_org_list(presets), _clean_org_list(used))
 
 
 def _parse_expire_at(value):
@@ -622,12 +630,13 @@ def api_import_users():
                 full_name=full_name or None,
                 department=department or None,
                 position=position or None,
-                tenant=tenant or None,
                 expire_at=expire_at,
                 is_admin=is_admin,
                 created_by=operator_id,
                 updated_by=operator_id,
             )
+            # 业体列允许填多个（逗号/顿号分隔），统一写入主业体 + 集合
+            apply_tenants(new_user, tenant)
             db.session.add(new_user)
             db.session.flush()  # 获取 id
 
@@ -843,8 +852,6 @@ def api_create_user():
         full_name=(data.get('full_name') or '').strip() or None,
         department=(data.get('department') or '').strip() or None,
         position=(data.get('position') or '').strip() or None,
-        # 所属业体：MES 业务数据隔离依据，空值表示未绑定
-        tenant=(data.get('tenant') or '').strip() or None,
         is_admin=bool(data.get('is_admin')),
         is_operator=bool(data.get('is_operator')),
         is_active=True,
@@ -852,6 +859,9 @@ def api_create_user():
         created_by=operator_id,
         updated_by=operator_id,
     )
+    # 业体绑定：前端可传 tenants 数组（多选）或 tenant 单值，统一写入主业体 + 集合
+    apply_tenants(user, data.get('tenants') if data.get('tenants') is not None
+                  else data.get('tenant'))
     try:
         db.session.add(user)
         db.session.flush()  # 先拿到用户 ID，再写权限组绑定
@@ -896,9 +906,11 @@ def api_update_user(user_id):
         user.department = (data.get('department') or '').strip() or None
     if 'position' in data:
         user.position = (data.get('position') or '').strip() or None
-    if 'tenant' in data:
-        # 所属业体变更后，该用户下次访问 MES 数据即按新业体隔离
-        user.tenant = (data.get('tenant') or '').strip() or None
+    if 'tenants' in data or 'tenant' in data:
+        # 所属业体变更后，该用户下次访问 MES 数据即按新业体集合隔离
+        # 多选传 tenants 数组；旧前端只传 tenant 单值时同样兼容
+        apply_tenants(user, data.get('tenants') if data.get('tenants') is not None
+                      else data.get('tenant'))
     if 'is_operator' in data:
         user.is_operator = bool(data.get('is_operator'))
     if 'expire_at' in data:

@@ -3,15 +3,15 @@ from utils.time_utils import get_utc8_time, format_utc8_time
 
 
 class Customer(db.Model):
-    """客户主数据
+    """业体主数据（复用历史 Customer 模型/表名）
 
-    供计划登录、单价登陆等页面的「客户」下拉选择使用。
+    供计划登录、单价登陆等页面的「业体」下拉选择使用。
     """
     __tablename__ = 'customer'
 
     id = db.Column(db.Integer, primary_key=True)
-    cust_code = db.Column(db.String(50), nullable=False, unique=True)   # 客户代码
-    cust_name = db.Column(db.String(100), nullable=False)               # 客户名称
+    cust_code = db.Column(db.String(50), nullable=False, unique=True)   # 业体代码
+    cust_name = db.Column(db.String(100), nullable=False)               # 业体名称
     sort_no = db.Column(db.Integer, default=0)                          # 排序号
     is_active = db.Column(db.Boolean, default=True)                     # 是否启用
     remark = db.Column(db.String(200), nullable=True)                   # 备注

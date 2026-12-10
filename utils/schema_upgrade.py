@@ -41,6 +41,8 @@ COLUMN_UPGRADES = {
         ('is_operator', 'BOOLEAN NOT NULL DEFAULT 0'),
         # 所属业体：MES 业务数据隔离依据，非管理员仅能访问本业体数据
         ('tenant', 'VARCHAR(100)'),
+        # 可访问业体集合：逗号分隔，支持一个账号授权多个业体
+        ('tenant_scope', 'TEXT'),
     ],
     # 权限组（角色）数据范围：all=全部数据，department=本部门，self=本人创建
     'permission_group': [
@@ -66,6 +68,8 @@ COLUMN_UPGRADES = {
     'plan_login': [
         ('lot_no', 'VARCHAR(100)'),
         ('created_by_name', 'VARCHAR(80)'),
+        # 计划状态：pending=未完成（列表不随日期过滤）/ done=品质包装完成
+        ('status', "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
     ],
     'production_inbound': [
         ('lot_no', 'VARCHAR(100)'),

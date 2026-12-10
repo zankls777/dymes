@@ -67,6 +67,8 @@ PAGES = {
         'title': '计划登录',
         'model_get': _model_plan,
         'date_field': 'plan_date',
+        # 未完成记录不随日期筛选：pending 状态始终展示，包装完成后置 done 才按日期过滤
+        'date_filter_exempt_status': 'pending',
         # 业体字段：计划登录沿用历史列 customer 承载业体值
         'tenant_field': 'customer',
         'keyword_fields': ['lot_no', 'pno', 'vehicle_type', 'customer', 'remark'],
@@ -74,11 +76,11 @@ PAGES = {
         'float_fields': [],
         'str_fields': ['lot_no', 'pno', 'vehicle_type', 'customer', 'status', 'remark'],
         # Excel 导入：中文表头 -> 字段，以及必填字段（中文名用于报错提示）
-        # 「业体」需排在「客户」之前：模板表头按首个出现的映射生成，保证导出为业体
+        # 保留旧别名「客户」兼容历史 Excel，但模板表头优先导出「业体」（映射首个出现的键）
         'upload_map': {
             '品番': 'pno', 'LOT': 'lot_no', 'LOT NO': 'lot_no', 'LOTNO': 'lot_no',
             '数量': 'plan_qty', '计划数量': 'plan_qty',
-            '业体': 'customer', '客户': 'customer',
+            '业体': 'customer', '客户': 'customer',  # 旧别名兼容，导出仅显示「业体」
             '车种': 'vehicle_type', '计划日期': 'plan_date', '备注': 'remark',
         },
         'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'plan_qty': '数量', 'customer': '业体'},
@@ -164,7 +166,7 @@ PAGES = {
         'upload_map': {
             '品番': 'pno', '单价': 'unit_price', '币种': 'currency',
             '生效日期': 'effective_date', '车种': 'vehicle_type',
-            '客户': 'customer', '备注': 'remark',
+            '业体': 'customer', '备注': 'remark',
         },
         'upload_required': {'pno': '品番', 'unit_price': '单价'},
     },
@@ -225,26 +227,33 @@ def _require_perm(perm_code):
 _TENANT_REQUIRED_MSG = '当前账号未绑定业体，无法查看或操作业务数据，请联系管理员绑定业体'
 
 
-def _tenant_of(user):
-    """返回当前用户所属业体；管理员返回空串表示不限制。"""
+def _tenant_list(user):
+    """返回当前用户可访问的业体列表；管理员返回空列表表示不限制。"""
     if user is None or getattr(user, 'is_admin', False):
-        return ''
-    return (getattr(user, 'tenant', '') or '').strip()
+        return []
+    from utils.tenant_scope import user_tenants
+    return user_tenants(user)
+
+
+def _tenant_of(user):
+    """返回当前用户的主业体（兼容旧调用）；管理员或无业体返回空串。"""
+    tenants = _tenant_list(user)
+    return tenants[0] if tenants else ''
 
 
 def _tenant_filter(query, Model, cfg, user):
-    """非管理员强制按业体过滤查询，实现不同业体数据互不可见。"""
+    """非管理员按「可访问业体集合」过滤查询，实现不同业体数据互不可见。"""
     field = cfg.get('tenant_field')
     if not field:
         return query
     # 管理员跨业体查看，不限制
     if user is not None and getattr(user, 'is_admin', False):
         return query
-    tenant = _tenant_of(user)
-    if not tenant:
+    tenants = _tenant_list(user)
+    if not tenants:
         # 非管理员未绑定业体：直接返回空集，绝不能退化为「不过滤」看到全部数据
         return query.filter(Model.id < 0)
-    return query.filter(getattr(Model, field) == tenant)
+    return query.filter(getattr(Model, field).in_(tenants))
 
 
 def _tenant_blocked(user, cfg):
@@ -253,7 +262,7 @@ def _tenant_blocked(user, cfg):
         return None
     if getattr(user, 'is_admin', False):
         return None
-    if not _tenant_of(user):
+    if not _tenant_list(user):
         return jsonify({'success': False, 'message': _TENANT_REQUIRED_MSG}), 403
     return None
 
@@ -291,19 +300,73 @@ def _unique_plan_tenant(lot_no):
     return values.pop() if len(values) == 1 else ''
 
 
-def _target_tenant(user, cfg, data=None, lot_no=None):
-    """计算本次写入应归属的业体。
+def _plan_tenants_for_lot(lot_no, tenants=None):
+    """查询 LOT 计划记录的业体列表（按计划记录先后排序）；tenants 非空时仅保留授权范围内业体。"""
+    from app_factory import db
+    from models.plan_login import PlanLogin
+    if not lot_no:
+        return []
+    rows = (db.session.query(PlanLogin.customer, PlanLogin.id)
+            .filter(PlanLogin.lot_no == lot_no)
+            .order_by(PlanLogin.id.asc()).all())
+    values = []
+    for val, _rid in rows:
+        name = (val or '').strip()
+        if name and name not in values:
+            values.append(name)
+    if tenants:
+        values = [v for v in values if v in tenants]
+    return values
 
-    非管理员：强制本人业体，忽略表单提交值；
+
+def _resolve_lot_tenant(user, lot_no):
+    """定位 LOT 在授权范围内的归属业体（供反查、数量上限使用）。
+
+    管理员返回空串（表示不限制）；非管理员在授权集合内取该 LOT 首个计划记录的业体，
+    范围内无计划记录时回退首个授权业体（后续会因查不到计划而提示未登录）。
+    """
+    if user is None or getattr(user, 'is_admin', False):
+        return ''
+    tenants = _tenant_list(user)
+    if not tenants:
+        return ''
+    lot_tenants = _plan_tenants_for_lot(lot_no, tenants)
+    return lot_tenants[0] if lot_tenants else tenants[0]
+
+
+def _target_tenant(user, cfg, data=None, lot_no=None, current=''):
+    """计算本次写入应归属的业体（始终返回单个业体值）。
+
+    非管理员（多业体账号在授权集合内选择，绝不越界）：
+        计划登录——表单业体在范围内则采用，其次沿用记录原业体，最后回退首个授权业体；
+        生产/品质——优先沿用记录原业体，其次按 LOT 计划记录推导范围内唯一业体，最后回退首个。
     管理员：计划登录取表单业体，生产/品质按 LOT 计划记录推导（唯一才采用）。
     """
     if not cfg.get('tenant_field'):
         return ''
+    data = data or {}
     if not getattr(user, 'is_admin', False):
-        return _tenant_of(user)
+        tenants = _tenant_list(user)
+        if not tenants:
+            return ''
+        current = (current or '').strip()
+        if cfg.get('tenant_field') == 'customer':
+            submitted = (data.get('customer') or '').strip()
+            if submitted in tenants:
+                return submitted
+            if current in tenants:
+                return current
+            return tenants[0]
+        if current in tenants:
+            return current
+        lot_tenants = _plan_tenants_for_lot(lot_no or (data.get('lot_no') or ''), tenants)
+        if lot_tenants:
+            # 同一 LOT 在多个授权业体都有计划时，与反查口径保持一致，取最早计划所属业体
+            return lot_tenants[0]
+        return tenants[0]
     if cfg.get('tenant_field') == 'customer':
-        return ((data or {}).get('customer') or '').strip()
-    return _unique_plan_tenant(lot_no or ((data or {}).get('lot_no') or ''))
+        return (data.get('customer') or '').strip()
+    return _unique_plan_tenant(lot_no or (data.get('lot_no') or ''))
 
 
 def _assign_tenant(record, cfg, tenant):
@@ -386,8 +449,9 @@ def _make_page_view(key):
             can_unmask=_has_perm(user, PERM_PRODUCTION_UNMASK),
             # 生产入库：默认作业者按登录账号预填（其他页面忽略该变量）
             default_operator=_default_operator(user),
-            # 业体隔离：非管理员仅能使用本业体，页面据此锁定业体选择
-            current_tenant=(getattr(user, 'tenant', '') or '') if user else '',
+            # 业体隔离：非管理员仅能使用授权业体，页面据此锁定/限制业体选择
+            current_tenant=_tenant_of(user) if user else '',
+            current_tenants=_tenant_list(user) if user else [],
             is_admin=bool(getattr(user, 'is_admin', False)) if user else False,
         ))
         # 页面含交互逻辑，禁用缓存避免浏览器执行旧版本脚本
@@ -422,10 +486,24 @@ def _apply_filters(query, Model, cfg, user=None):
             query = query.filter(getattr(Model, field) == val)
     if cfg['date_field']:
         date_col = getattr(Model, cfg['date_field'])
+        # 先按 AND 组合日期区间，避免起止条件被后面的 OR 拆散
+        date_cond = None
         if date_from:
-            query = query.filter(date_col >= date_from)
+            date_cond = date_col >= date_from
         if date_to:
-            query = query.filter(date_col <= date_to)
+            date_cond = (date_cond & (date_col <= date_to)) if date_cond is not None \
+                else (date_col <= date_to)
+        if date_cond is not None:
+            exempt_status = cfg.get('date_filter_exempt_status')
+            status_col = getattr(Model, 'status', None) if exempt_status else None
+            if status_col is not None:
+                # 未完成记录（如计划页 pending）始终展示，不受日期区间限制；
+                # 完成后状态变为 done，自动回到日期筛选口径
+                query = query.filter(db_or(
+                    date_cond, status_col.is_(None), status_col == exempt_status
+                ))
+            else:
+                query = query.filter(date_cond)
     return query
 
 
@@ -445,7 +523,12 @@ def _attach_plan_progress(records, items):
     from models.quality_check import QualityCheck
 
     # 收集本页涉及的非空 LOT（无 LOT 的记录无法关联下游工序，进度记 0）
-    lots = {(r.lot_no or '').strip() for r in records if (r.lot_no or '').strip()}
+    lot_keys = {}
+    for r in records:
+        lot = (r.lot_no or '').strip()
+        if lot:
+            lot_keys[(lot, r.customer or '')] = True
+    lots = {lot for (lot, _t) in lot_keys}
     prod_map, pack_map = {}, {}
     if lots:
         # 按 LOT + 业体分组汇总，避免跨业体串数据（管理员跨业体查看时也各自独立）
@@ -586,7 +669,7 @@ def _apply_prod_unit_price(record, cfg, data):
 def _validate_payload(cfg, data):
     """表单必填校验：基于 upload_required（字段->中文名），返回错误信息或 None。
 
-    计划登录：品番/LOT/数量/客户 必填；生产入库：品番/LOT/入库数量/作业者 必填；
+    计划登录：品番/LOT/数量/业体 必填；生产入库：品番/LOT/入库数量/作业者 必填；
     品质检查：品番/LOT/检查数量 必填；单价登陆：品番/单价 必填。日期字段另行校验格式。
     """
     for field, cn in (cfg.get('upload_required') or {}).items():
@@ -687,11 +770,10 @@ def _make_update_view(key):
         record = db.session.get(Model, record_id)
         if not record:
             return jsonify({'success': False, 'message': '记录不存在'}), 404
-        # 业体隔离：跨业体记录按「不存在」处理，避免越权探测
-        user_tenant = _tenant_of(user)
-        if cfg.get('tenant_field') and user_tenant \
-                and _record_tenant(record, cfg) != user_tenant:
-            return jsonify({'success': False, 'message': '记录不存在'}), 404
+        # 业体隔离：记录业体不在授权集合内时按「不存在」处理，避免越权探测
+        if cfg.get('tenant_field') and not getattr(user, 'is_admin', False):
+            if _record_tenant(record, cfg) not in _tenant_list(user):
+                return jsonify({'success': False, 'message': '记录不存在'}), 404
 
         data = request.get_json(silent=True) or {}
         if not (data.get('pno') or '').strip():
@@ -706,8 +788,9 @@ def _make_update_view(key):
         elif cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
             return jsonify({'success': False, 'message': '日期格式不正确'}), 400
 
-        # 本次写入归属业体：非管理员强制本人业体，管理员按表单/LOT 推导
-        tenant = _target_tenant(user, cfg, data) or _record_tenant(record, cfg)
+        # 本次写入归属业体：非管理员在授权集合内选择，编辑时优先保留记录原业体
+        tenant = _target_tenant(user, cfg, data,
+                                current=_record_tenant(record, cfg)) or _record_tenant(record, cfg)
 
         # 计划登录：同一 LOT 默认只允许登录一次（编辑时排除自身）
         if cfg is PAGES.get('plan'):
@@ -732,8 +815,8 @@ def _make_update_view(key):
         # 生产入库：单价由服务端重算，禁止前端修改
         _apply_prod_unit_price(record, cfg, data)
         _assign_tenant(record, cfg, tenant)
-        # 品质检查编辑：按包装进度联动计划登录状态（包满即「完成」，撤回则复原）
-        if cfg is PAGES.get('quality'):
+        # 品质检查编辑 / 计划数量变更：按包装进度重新联动计划状态
+        if key in ('quality', 'plan'):
             _sync_plan_status(record.lot_no, tenant)
         db.session.commit()
         item = record.to_dict()
@@ -765,11 +848,11 @@ def _make_delete_view(key):
         record = db.session.get(Model, record_id)
         if not record:
             return jsonify({'success': False, 'message': '记录不存在'}), 404
-        # 业体隔离：跨业体记录按「不存在」处理，避免越权删除
-        tenant = _tenant_of(user)
-        if cfg.get('tenant_field') and tenant \
-                and _record_tenant(record, cfg) != tenant:
-            return jsonify({'success': False, 'message': '记录不存在'}), 404
+        # 业体隔离：记录业体不在授权集合内时按「不存在」处理，避免越权删除
+        record_tenant = _record_tenant(record, cfg)
+        if cfg.get('tenant_field') and not getattr(user, 'is_admin', False):
+            if record_tenant not in _tenant_list(user):
+                return jsonify({'success': False, 'message': '记录不存在'}), 404
 
         # 工序顺序保护：下游工序已开始则禁止删除上游记录
         if key == 'plan':
@@ -777,21 +860,21 @@ def _make_delete_view(key):
             if (record.status or '') == 'done':
                 return jsonify({'success': False,
                                 'message': '该计划已「完成」，禁止删除。'}), 400
-            if _lot_has_production(record.lot_no, tenant) or _lot_has_quality(record.lot_no, tenant):
+            if _lot_has_production(record.lot_no, record_tenant) or _lot_has_quality(record.lot_no, record_tenant):
                 return jsonify({'success': False,
                                 'message': '该 LOT 已进入生产入库/品质检查工序，禁止删除计划登录。'}), 400
         elif key == 'production':
             # 生产入库（中工序）：已进入品质检查(包装)时禁删
-            if _lot_has_quality(record.lot_no, tenant):
+            if _lot_has_quality(record.lot_no, record_tenant):
                 return jsonify({'success': False,
                                 'message': '该 LOT 已进入品质检查(包装)工序，禁止删除生产入库。'}), 400
 
-        # 品质检查删除后需回算计划状态（可能由「完成」复原为「未完成」）
+        # 品质检查 / 计划删除后需回算计划状态（可能由「完成」复原为「未完成」）
         lot_no = record.lot_no
         db.session.delete(record)
-        if key == 'quality':
+        if key in ('quality', 'plan'):
             db.session.flush()          # 先落地删除，再汇总剩余包装数量
-            _sync_plan_status(lot_no, tenant)
+            _sync_plan_status(lot_no, record_tenant)
         db.session.commit()
         return jsonify({'success': True})
 
@@ -935,9 +1018,9 @@ def _make_template_view(key):
             'pno': 'EXAMPLE-001', 'lot_no': 'LOT-EXAMPLE-001',
             'plan_qty': 100, 'inbound_qty': 100, 'check_qty': 100,
             'unit_price': 9.5,
-            # 计划登录页面的「客户」已统一为「业体」，其余页面仍为客户
+            # customer 字段在各页面统一承载业体（历史列名保留兼容）
             'currency': 'CNY',
-            'customer': '示例业体' if key == 'plan' else '示例客户',
+            'customer': '示例业体',
             'vehicle_type': '示例车种',
             'operator': '示例作业者', 'checker': '示例检查员',
             'remark': '示例行，请删除',
@@ -963,9 +1046,6 @@ def _make_template_view(key):
             field = upload_map.get(cn)
             is_req = '是' if field in required else '否'
             note = _TEMPLATE_NOTES.get(field, '')
-            # 计划登录页面的「客户」已统一为「业体」，模板说明同步调整
-            if key == 'plan' and field == 'customer':
-                note = '业体名称，需与业体主数据一致'
             tips.append([cn, is_req, note])
         tips.append(['', '', ''])
         tips.append(['提示', '', '示例行请删除后再填写实际数据；日期格式 YYYY-MM-DD。'])
@@ -995,7 +1075,7 @@ _TEMPLATE_NOTES = {
     'check_qty': '包装数量，整数，不得超过计划登录数量',
     'unit_price': '单价，数字；生产入库单价由系统自动计算，无需填写',
     'currency': '币种，如 CNY / JPY / USD，缺省 CNY',
-    'customer': '客户名称，需与客户主数据一致',
+    'customer': '业体名称，需与业体主数据一致',
     'vehicle_type': '车种',
     'operator': '作业者姓名',
     'checker': '检查员姓名',
@@ -1067,6 +1147,8 @@ def _import_rows(user, cfg, rows, field_to_header, required):
     batch_lot_qty = {}
     # 计划登录：同批次已出现的 LOT，用于同文件重复登录去重
     batch_plan_lots = set()
+    # 品质检查：记录本批次涉及 (LOT, 业体)，提交后统一联动计划状态
+    quality_lots = {}
     can_unmask = _has_perm(user, PERM_PRODUCTION_UNMASK)
 
     for row_no, cells in rows:
@@ -1155,6 +1237,8 @@ def _import_rows(user, cfg, rows, field_to_header, required):
                 lot_no = (data.get('lot_no') or '').strip()
                 batch_lot_qty[lot_no] = batch_lot_qty.get(lot_no, 0) + max(
                     int(float(data.get('check_qty') or 0) or 0), 0)
+                if lot_no:
+                    quality_lots[lot_no] = tenant
             db.session.add(record)
             success.append(record)
         except Exception as exc:  # 单行失败不影响其它行
@@ -1164,6 +1248,11 @@ def _import_rows(user, cfg, rows, field_to_header, required):
 
     if success:
         db.session.commit()
+        # 包装数据导入后同样按进度联动计划状态（包满即「完成」）
+        if quality_lots:
+            for lot_no, lot_tenant in quality_lots.items():
+                _sync_plan_status(lot_no, lot_tenant)
+            db.session.commit()
     return success, errors
 
 
@@ -1207,7 +1296,7 @@ def _default_headers(cfg):
 _CN_LABELS = {
     'plan_qty': '计划数量', 'inbound_qty': '入库数量',
     'check_qty': '检查数量',
-    'unit_price': '单价', 'currency': '币种', 'customer': '客户',
+    'unit_price': '单价', 'currency': '币种', 'customer': '业体',
     'checker': '检查员',
 }
 
@@ -1602,11 +1691,11 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
         blocked = _tenant_blocked(user, PAGES['production' if from_plan else 'plan'])
         if blocked:
             return blocked
-        tenant = _tenant_of(user)
-
         lot_no = (request.args.get('lot_no') or '').strip()
         if not lot_no:
             return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
+        # 业体归属：多业体账号在授权集合内定位该 LOT 的计划业体
+        tenant = _resolve_lot_tenant(user, lot_no)
 
         # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
         # 计划登录页数据源 lot_login_info 为共享主数据，不做业体过滤
@@ -1679,7 +1768,7 @@ def quality_lot_lookup():
     """GET /mes/api/quality/lot_lookup?lot_no=xxx 品质检查用 LOT 反查。
 
     数据源为计划登录（plan_login）：未登录计划直接阻断并提示联系生管登录计划。
-    自动带出：品番/车种/客户、计划数量（同 LOT 合计）、已生产入库数量，
+    自动带出：品番/车种/业体、计划数量（同 LOT 合计）、已生产入库数量，
     以及可包装上限（计划数量 − 已登记包装数量），供前端提示与提交前校验。
     """
     user, err = _require_perm('can_mes_quality')
@@ -1689,11 +1778,11 @@ def quality_lot_lookup():
     blocked = _tenant_blocked(user, PAGES['quality'])
     if blocked:
         return blocked
-    tenant = _tenant_of(user)
-
     lot_no = (request.args.get('lot_no') or '').strip()
     if not lot_no:
         return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
+    # 业体归属：多业体账号在授权集合内定位该 LOT 的计划业体
+    tenant = _resolve_lot_tenant(user, lot_no)
 
     from app_factory import db
     from models.production_inbound import ProductionInbound
@@ -1746,14 +1835,16 @@ def production_operators():
 
     from models.user_info import UserInfo
     q = UserInfo.query.filter(UserInfo.is_operator.is_(True), UserInfo.is_active.is_(True))
-    # 业体隔离：非管理员只列出本业体的作业者，避免跨业体人员信息泄露
-    tenant = _tenant_of(user)
+    rows = q.order_by(UserInfo.full_name.asc()).all()
+    # 业体隔离：非管理员只列出授权业体内的作业者，避免跨业体人员信息泄露
     if not getattr(user, 'is_admin', False):
-        if not tenant:
+        tenants = set(_tenant_list(user))
+        if not tenants:
             # 未绑定业体的非管理员：返回空列表，不暴露任何业体的人员
             return jsonify({'success': True, 'items': []})
-        q = q.filter(UserInfo.tenant == tenant)
-    rows = q.order_by(UserInfo.full_name.asc()).all()
+        # 作业者可绑定多个业体（tenant_scope 为逗号文本），在 Python 侧按集合交集过滤
+        from utils.tenant_scope import user_tenants
+        rows = [u for u in rows if tenants & set(user_tenants(u))]
     seen, operators = set(), []
     for u in rows:
         name = (getattr(u, 'full_name', '') or getattr(u, 'username', '') or '').strip()
@@ -1765,23 +1856,23 @@ def production_operators():
 
 
 # --------------------------------------------------------------------------
-# 客户主数据接口：下拉列表
+# 业体主数据接口：下拉列表（复用 Customer 表作为业体主数据）
 # --------------------------------------------------------------------------
 def customer_list():
-    """GET /mes/api/customers 供计划登录/单价登陆客户下拉使用。"""
+    """GET /mes/api/customers 供计划登录/单价登陆业体下拉使用。"""
     user, err = _require_perm('can_mes_plan')
     if err:
         return err
 
     from models.customer import Customer
     q = Customer.query.filter_by(is_active=True)
-    # 业体隔离：非管理员只返回本业体对应的业体主数据，无法选到其他业体
-    tenant = _tenant_of(user)
+    # 业体隔离：非管理员只返回授权业体对应的业体主数据，无法选到其他业体
     if not getattr(user, 'is_admin', False):
-        if not tenant:
+        tenants = _tenant_list(user)
+        if not tenants:
             # 未绑定业体的非管理员：返回空列表，避免看到全部业体主数据
             return jsonify({'success': True, 'items': []})
-        q = q.filter(Customer.cust_name == tenant)
+        q = q.filter(Customer.cust_name.in_(tenants))
     rows = q.order_by(Customer.sort_no.asc(), Customer.id.asc()).all()
     return jsonify({
         'success': True,
@@ -1790,15 +1881,15 @@ def customer_list():
 
 
 # --------------------------------------------------------------------------
-# 客户主数据维护：列表 / 新增 / 编辑 / 删除（复用页面访问权限）
+# 业体主数据维护：列表 / 新增 / 编辑 / 删除（复用页面访问权限）
 # --------------------------------------------------------------------------
 def _customer_require(extra_perm=None):
-    """客户维护权限：页面访问权限即可，新增/编辑/删除沿用同一权限。"""
+    """业体维护权限：页面访问权限即可，新增/编辑/删除沿用同一权限。"""
     return _require_perm(extra_perm or 'can_mes_plan')
 
 
 def customer_admin_list():
-    """GET /mes/api/customers/admin 客户维护列表（含停用）。"""
+    """GET /mes/api/customers/admin 业体维护列表（含停用）。"""
     user, err = _customer_require()
     if err:
         return err
@@ -1809,7 +1900,7 @@ def customer_admin_list():
 
 
 def customer_admin_save():
-    """POST /mes/api/customers/admin 新增或更新客户（带 id 则更新）。"""
+    """POST /mes/api/customers/admin 新增或更新业体（带 id 则更新）。"""
     user, err = _customer_require()
     if err:
         return err
@@ -1821,25 +1912,25 @@ def customer_admin_save():
     cust_code = (data.get('cust_code') or '').strip()
     cust_name = (data.get('cust_name') or '').strip()
     if not cust_code or not cust_name:
-        return jsonify({'success': False, 'message': '客户代码与名称均为必填'}), 400
+        return jsonify({'success': False, 'message': '业体代码与名称均为必填'}), 400
 
     rec_id = data.get('id')
     if rec_id:
         record = db.session.get(Customer, int(rec_id))
         if not record:
-            return jsonify({'success': False, 'message': '客户不存在'}), 404
+            return jsonify({'success': False, 'message': '业体不存在'}), 404
     else:
         record = Customer()
         record.created_by = user.id
         # 操作人姓名快照：账号删除后记录仍可显示文本
         record.created_by_name = getattr(user, 'username', None) or getattr(user, 'full_name', None)
         if Customer.query.filter_by(cust_code=cust_code).first():
-            return jsonify({'success': False, 'message': f'客户代码「{cust_code}」已存在'}), 400
+            return jsonify({'success': False, 'message': f'业体代码「{cust_code}」已存在'}), 400
 
     dupe = Customer.query.filter(Customer.cust_code == cust_code,
                                  Customer.id != (record.id or 0)).first()
     if dupe:
-        return jsonify({'success': False, 'message': f'客户代码「{cust_code}」已存在'}), 400
+        return jsonify({'success': False, 'message': f'业体代码「{cust_code}」已存在'}), 400
 
     record.cust_code = cust_code
     record.cust_name = cust_name
@@ -1856,7 +1947,7 @@ def customer_admin_save():
 
 
 def customer_admin_delete(record_id):
-    """DELETE /mes/api/customers/admin/<id> 删除客户。"""
+    """DELETE /mes/api/customers/admin/<id> 删除业体。"""
     user, err = _customer_require()
     if err:
         return err
@@ -1866,7 +1957,7 @@ def customer_admin_delete(record_id):
 
     record = db.session.get(Customer, record_id)
     if not record:
-        return jsonify({'success': False, 'message': '客户不存在'}), 404
+        return jsonify({'success': False, 'message': '业体不存在'}), 404
     db.session.delete(record)
     db.session.commit()
     return jsonify({'success': True})
@@ -1993,7 +2084,7 @@ for _key, _cfg in PAGES.items():
             f'/api/{_key}/template', endpoint=f'{_key}_template',
             view_func=_make_template_view(_key), methods=['GET'])
 
-# 计划登录专属：LOT 反查 + 客户主数据
+# 计划登录专属：LOT 反查 + 业体主数据
 mes_mod_bp.add_url_rule(
     '/api/plan/lot_lookup', endpoint='plan_lot_lookup',
     view_func=plan_lot_lookup, methods=['GET'])

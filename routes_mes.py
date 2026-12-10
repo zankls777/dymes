@@ -151,7 +151,7 @@ def _sum_by_lot(Model, qty_field, date_field, date_from, date_to,
     """按 (pno, lot_no) 汇总某表数量：返回 {(pno, lot_no): 合计}。
 
     extra_filters 为额外等值筛选条件列表 [(column, value), ...]，
-    用于按作业者(operator)、客户(customer)等维度过滤后再汇总。
+    用于按作业者(operator)、业体(tenant)等维度过滤后再汇总。
     """
     from app_factory import db
     qty_col = getattr(Model, qty_field)
@@ -163,38 +163,11 @@ def _sum_by_lot(Model, qty_field, date_field, date_from, date_to,
             q = q.filter(date_col >= date_from)
         if date_to:
             q = q.filter(date_col <= date_to)
-    # 附加等值筛选（作业者 / 客户）
+    # 附加等值筛选（作业者 / 业体）
     for col, val in (extra_filters or []):
         q = q.filter(col == val)
     q = q.group_by(Model.pno, Model.lot_no)
     return {(pno or '', lot or ''): int(total or 0) for pno, lot, total in q.all()}
-
-
-def _pno_customer_map(pnos, date_from, date_to):
-    """取品番对应的客户：返回 {pno: 客户}。
-
-    客户来自 plan_login；同一品番取最新一条非空客户值。
-    """
-    if not pnos:
-        return {}
-    from app_factory import db
-    from models.plan_login import PlanLogin
-
-    q = db.session.query(PlanLogin.pno, PlanLogin.customer,
-                         PlanLogin.plan_date).filter(PlanLogin.pno.in_(list(pnos)))
-    if date_from:
-        q = q.filter(PlanLogin.plan_date >= date_from)
-    if date_to:
-        q = q.filter(PlanLogin.plan_date <= date_to)
-    # 按品番+日期倒序，第一个非空客户即为最新
-    rows = q.order_by(PlanLogin.pno.asc(), PlanLogin.plan_date.desc()).all()
-    result = {}
-    for pno, customer, _d in rows:
-        if pno in result:
-            continue
-        if customer:
-            result[pno] = customer
-    return result
 
 
 def _pno_price_info_map(pnos):
@@ -337,7 +310,7 @@ def _match_multiplier(operator, on_date, pno):
     return float(value) if value is not None else 1.0
 
 
-def _build_settlement(date_from, date_to, operator=None, customer=None,
+def _build_settlement(date_from, date_to, operator=None,
                       pack_from=None, pack_to=None, tenant=None, allowed_tenants=None):
     """生成结算清单：每条品质检查(包装)记录独立成行，不跨记录/包装日期合并。
 
@@ -383,12 +356,6 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
     price_info = _pno_price_info_map(pnos)
     remark_map = _lot_remark_map(date_from, date_to)
 
-    # 客户过滤品番集合：基于本期涉及的品番（计划/生产/包装），避免历史计划全部涌入
-    allowed_pnos = None
-    if customer:
-        customer_map = _pno_customer_map(pnos, date_from, date_to)
-        allowed_pnos = {p for p in pnos if customer_map.get(p) == customer}
-
     def _tenant_ok(pno, lot):
         """业体过滤/隔离：以计划登录业体为准，空白计划归属未知业体。
 
@@ -403,10 +370,8 @@ def _build_settlement(date_from, date_to, operator=None, customer=None,
         return True
 
     def _keep(pno, op, lot=''):
-        """行级过滤：业体、客户（品番）、作业者。"""
+        """行级过滤：业体、作业者。"""
         if not _tenant_ok(pno, lot):
-            return False
-        if allowed_pnos is not None and pno not in allowed_pnos:
             return False
         return not operator or (op or '') == operator
 
@@ -579,12 +544,11 @@ def settlement_list():
     pack_to = _to_datetime(request.args.get('pack_to'))
     keyword = (request.args.get('keyword') or '').strip()
     operator = (request.args.get('operator') or '').strip()
-    customer = (request.args.get('customer') or '').strip()
     tenant = (request.args.get('tenant') or '').strip()
     # 非管理员只能看自己所属业体；管理员不限制
     allowed_tenants = _group_tenants(user)
 
-    rows = _build_settlement(date_from, date_to, operator=operator, customer=customer,
+    rows = _build_settlement(date_from, date_to, operator=operator,
                              pack_from=pack_from, pack_to=pack_to,
                              tenant=tenant, allowed_tenants=allowed_tenants)
 
@@ -611,7 +575,7 @@ def settlement_list():
 
 @mes_bp.route('/api/settlement/options', methods=['GET'])
 def settlement_options():
-    """结算清单筛选下拉选项：作业者列表 + 客户列表（去重）。"""
+    """结算清单筛选下拉选项：作业者列表 + 业体列表（去重）。"""
     user, err = _require_perm(PERM_PAGE)
     if err:
         return err
@@ -628,12 +592,7 @@ def settlement_options():
                 .filter(Model.operator.isnot(None), Model.operator != '')
                 .distinct().all())
         op_set.update(r[0] for r in rows)
-    # 客户：计划登录去重
-    cust_rows = (db.session.query(PlanLogin.customer)
-                 .filter(PlanLogin.customer.isnot(None),
-                         PlanLogin.customer != '')
-                 .distinct().order_by(PlanLogin.customer.asc()).all())
-    # 业体：计划登录去重（与「业体以计划登录为准」一致）
+    # 业体：计划登录去重（与「业体以计划登录为准」一致），并按账号可见范围隔离
     allowed = _group_tenants(user)
     q = (db.session.query(PlanLogin.customer)
          .filter(PlanLogin.customer.isnot(None), PlanLogin.customer != ''))
@@ -644,7 +603,6 @@ def settlement_options():
     return jsonify({
         'success': True,
         'operators': sorted(op_set),
-        'customers': [r[0] for r in cust_rows],
         'tenants': [r[0] for r in tenant_rows],
     })
 
@@ -673,11 +631,10 @@ def settlement_export():
     pack_to = _to_datetime(request.args.get('pack_to'))
     keyword = (request.args.get('keyword') or '').strip()
     operator = (request.args.get('operator') or '').strip()
-    customer = (request.args.get('customer') or '').strip()
     tenant = (request.args.get('tenant') or '').strip()
     allowed_tenants = _group_tenants(user)
 
-    rows = _build_settlement(date_from, date_to, operator=operator, customer=customer,
+    rows = _build_settlement(date_from, date_to, operator=operator,
                              pack_from=pack_from, pack_to=pack_to,
                              tenant=tenant, allowed_tenants=allowed_tenants)
     if keyword:

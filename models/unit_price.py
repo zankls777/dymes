@@ -6,7 +6,7 @@ from utils.time_utils import get_utc8_time, format_utc8_time
 class UnitPrice(db.Model):
     """单价登录主数据
 
-    记录品番对应的单价信息：生效日期、品番、单价、币种、客户等。
+    记录品番对应的单价信息：生效日期、品番、单价、币种、业体等。
     字段为通用命名，后续业务细化时按需调整。
     """
     __tablename__ = 'unit_price'
@@ -23,7 +23,7 @@ class UnitPrice(db.Model):
     vehicle_type = db.Column(db.String(100), nullable=True)           # 车种
     unit_price = db.Column(db.Numeric(12, 4), default=0, nullable=False)  # 单价
     currency = db.Column(db.String(10), default='CNY', nullable=False)    # 币种
-    customer = db.Column(db.String(100), nullable=True)               # 客户
+    customer = db.Column(db.String(100), nullable=True)               # 业体
     remark = db.Column(db.String(500), nullable=True)                 # 备注
 
     created_at = db.Column(db.DateTime, default=get_utc8_time)

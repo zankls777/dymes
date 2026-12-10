@@ -19,7 +19,9 @@ class UserInfo(db.Model, UserMixin):
     # 账号有效期：为空表示长期有效；到期后禁止登录
     expire_at = db.Column(db.DateTime, nullable=True, comment='账号有效期')
     # 所属业体：用于 MES 业务数据隔离，非管理员仅能查看/操作本业体数据
-    tenant = db.Column(db.String(100), nullable=True, comment='所属业体')
+    tenant = db.Column(db.String(100), nullable=True, comment='所属业体（主业体）')
+    # 可访问业体集合：逗号分隔，含主业体；为空时回退 tenant，兼容旧账号
+    tenant_scope = db.Column(db.Text, nullable=True, comment='可访问业体集合（逗号分隔，含主业体）')
     create_time = db.Column(db.DateTime, default=datetime.utcnow)
     update_time = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     # 操作人相关字段

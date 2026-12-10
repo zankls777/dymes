@@ -238,24 +238,37 @@
         }).join('');
     }
 
-    /** 业体下拉：客户主数据（复用为业体主数据）+ 已绑定历史值 */
-    function fillTenantOptions() {
+    /** 业体多选下拉：业体主数据（复用历史 Customer 模型）+ 已绑定历史值 */
+    function fillTenantOptions(selected) {
         var sel = $('#ppTenant');
         if (!sel) { return; }
-        var current = sel.value;
-        sel.innerHTML = '<option value="">未绑定</option>' +
-            state.meta.tenants.map(function (t) {
-                return '<option value="' + esc(t) + '">' + esc(t) + '</option>';
-            }).join('');
-        // 回填当前选中值；值已不在候选中时补一个兜底选项，避免编辑被清空
-        if (current) {
-            var exists = state.meta.tenants.some(function (t) { return t === current; });
-            if (!exists) {
+        // 支持传入待回填的业体数组；未传时保留当前已选值
+        var current = selected || getSelectedTenants();
+        var used = {};
+        // 已选值逐个记录，渲染后按标记回填（多选不能只设置 value）
+        (current || []).forEach(function (t) { used[t] = true; });
+        sel.innerHTML = state.meta.tenants.map(function (t) {
+            return '<option value="' + esc(t) + '">' + esc(t) + '</option>';
+        }).join('');
+        // 已选值不在候选中时补一个兜底选项，避免编辑时绑定被清空
+        (current || []).forEach(function (t) {
+            if (state.meta.tenants.indexOf(t) === -1) {
                 sel.insertAdjacentHTML('beforeend',
-                    '<option value="' + esc(current) + '">' + esc(current) + '</option>');
+                    '<option value="' + esc(t) + '">' + esc(t) + '</option>');
             }
-            sel.value = current;
-        }
+        });
+        Array.prototype.forEach.call(sel.options, function (opt) {
+            opt.selected = !!used[opt.value];
+        });
+    }
+
+    /** 读取业体多选框的当前选中值 */
+    function getSelectedTenants() {
+        var sel = $('#ppTenant');
+        if (!sel) { return []; }
+        return Array.prototype.filter.call(sel.options, function (opt) {
+            return opt.selected;
+        }).map(function (opt) { return opt.value; });
     }
 
     function fillGroupOptions() {
@@ -318,7 +331,7 @@
         var body = $('#ppUserTableBody');
         var list = state.users.list;
         if (!list.length) {
-            body.innerHTML = '<tr><td colspan="10" class="pp-empty">' +
+            body.innerHTML = '<tr><td colspan="11" class="pp-empty">' +
                 '<i class="fa fa-inbox"></i>暂无人员数据</td></tr>';
         } else {
             body.innerHTML = list.map(function (u) { return userRow(u); }).join('');
@@ -348,6 +361,11 @@
             : '<span class="text-muted">—</span>';
         var deptText = esc(u.department || '—');
         if (u.position) { deptText += ' / ' + esc(u.position); }
+        // 业体列：多业体用顿号连接，未绑定显示占位符
+        var tenantList = u.tenants && u.tenants.length ? u.tenants : (u.tenant ? [u.tenant] : []);
+        var tenantText = tenantList.length
+            ? tenantList.map(function (t) { return esc(t); }).join('、')
+            : '<span class="text-muted">—</span>';
 
         return '<tr>' +
             '<td><input type="checkbox" class="form-check-input pp-user-check" data-id="' + u.id + '"' +
@@ -358,6 +376,7 @@
                 (u.is_admin ? ' <span class="pp-badge pp-badge-admin">管理员</span>' : '') + '</span></div></td>' +
             '<td>' + esc(u.full_name || '—') + '</td>' +
             '<td>' + deptText + '</td>' +
+            '<td>' + tenantText + '</td>' +
             '<td>' + roleBadges + '</td>' +
             '<td class="text-center">' + (u.is_admin ? '<span class="text-muted">全部</span>' : u.permission_count) + '</td>' +
             '<td>' + (u.is_active ? '<span class="pp-badge pp-badge-ok">启用</span>' : '<span class="pp-badge pp-badge-off">停用</span>') + '</td>' +
@@ -653,9 +672,10 @@
             $('#ppFullName').value = u ? u.full_name : '';
             $('#ppDepartment').value = u ? u.department : '';
             $('#ppPosition').value = u ? u.position : '';
-            // 业体：非管理员账号必须绑定业体才能访问 MES 数据
+            // 业体：非管理员账号需绑定业体才能访问 MES 数据，支持绑定多个业体
             if ($('#ppTenant')) {
-                $('#ppTenant').value = u ? (u.tenant || '') : '';
+                var uts = (u && (u.tenants && u.tenants.length ? u.tenants : [u.tenant])) || [];
+                fillTenantOptions(uts.filter(Boolean));
             }
             $('#ppExpireAt').value = u ? u.expire_at : '';
             $('#ppIsOperator').checked = !!(u && u.is_operator);
@@ -682,8 +702,8 @@
             full_name: $('#ppFullName').value.trim(),
             department: $('#ppDepartment').value.trim(),
             position: $('#ppPosition').value.trim(),
-            // 所属业体：MES 数据隔离依据，空串表示未绑定
-            tenant: $('#ppTenant') ? $('#ppTenant').value : '',
+            // 所属业体：MES 数据隔离依据，支持多选；空数组表示未绑定
+            tenants: $('#ppTenant') ? getSelectedTenants() : [],
             expire_at: $('#ppExpireAt').value,
             is_operator: $('#ppIsOperator').checked,
             is_admin: $('#ppIsAdmin').checked

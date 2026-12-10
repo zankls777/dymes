@@ -339,6 +339,7 @@
                         <th class="pp-sortable" data-sort="username">用户名 <i class="fa fa-sort"></i></th>
                         <th>姓名</th>
                         <th>部门 / 岗位</th>
+                        <th>业体</th>
                         <th>角色</th>
                         <th class="text-center">权限数</th>
                         <th>状态</th>
@@ -348,7 +349,7 @@
                     </tr>
                     </thead>
                     <tbody id="ppUserTableBody">
-                    <tr><td colspan="10" class="pp-empty"><i class="fa fa-spinner fa-spin"></i>加载中…</td></tr>
+                    <tr><td colspan="11" class="pp-empty"><i class="fa fa-spinner fa-spin"></i>加载中…</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -554,10 +555,9 @@
                         </div>
                         <div class="col-md-6">
                             <label class="form-label" for="ppTenant">业体</label>
-                            <select class="form-select" id="ppTenant">
-                                <option value="">未绑定</option>
+                            <select class="form-select" id="ppTenant" multiple size="4">
                             </select>
-                            <div class="pp-hint mt-1">MES 数据隔离依据：非管理员仅能查看/操作所属业体的数据</div>
+                            <div class="pp-hint mt-1">MES 数据隔离依据：非管理员仅能查看/操作所选业体的数据；可多选（按住 Ctrl / Shift 选择多个业体），不选表示未绑定</div>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label" for="ppExpireAt">账号有效期</label>
