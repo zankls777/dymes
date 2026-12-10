@@ -300,8 +300,10 @@
                             </select>
                         </div>
                         <div class="col-12">
-                            <label class="form-label">业体</label>
-                            <input type="text" class="form-control" id="f-customer" maxlength="100">
+                            <label class="form-label">业体 <span class="text-danger">*</span></label>
+                            <select class="form-select" id="f-customer">
+                                <option value="">请选择业体</option>
+                            </select>
                         </div>
                     </div>
                     <div class="mb-2">
@@ -364,8 +366,9 @@
         }
 
         function renderRows(items) {
-            cache = {};
-            items.forEach(i => { cache[i.id] = i; });
+            // 保留已加载的业体下拉数据，仅刷新记录缓存
+            cache.items = {};
+            items.forEach(i => { cache.items[i.id] = i; });
             if (!items.length) {
                 tbody.innerHTML = '<tr><td colspan="' + COLS + '" class="text-center text-muted py-4">暂无数据</td></tr>';
                 return;
@@ -411,6 +414,35 @@
             document.getElementById('pager').innerHTML = pagerHtml(page, pages);
         }
 
+        function fillCustomerSelect(selected) {
+            const sel = document.getElementById('f-customer');
+            const value = selected || '';
+            const opts = ['<option value="">请选择业体</option>'];
+            // 业体下拉数据来自业体主数据接口（按当前账号授权业体过滤）
+            const names = (cache.customers || [])
+                .map(c => c.cust_name || '')
+                .filter(Boolean);
+            // 历史空业体记录仍可回显，但保存时必须补选有效业体
+            if (value && names.indexOf(value) < 0) {
+                opts.push(`<option value="${esc(value)}">${esc(value)}（历史/停用）</option>`);
+            }
+            names.forEach(name => opts.push(`<option value="${esc(name)}">${esc(name)}</option>`));
+            sel.innerHTML = opts.join('');
+            sel.value = value;
+        }
+
+        // 业体下拉仅加载一次，避免打开弹窗时重复请求
+        function loadCustomerOptions(selected) {
+            if (cache.customers) { fillCustomerSelect(selected); return; }
+            fetch('/mes/api/customers')
+                .then(r => r.json())
+                .then(res => {
+                    cache.customers = res.success ? (res.items || []) : [];
+                    fillCustomerSelect(selected);
+                })
+                .catch(() => { cache.customers = []; fillCustomerSelect(selected); });
+        }
+
         function openModal(g) {
             document.getElementById('modal-title').textContent = g ? '编辑' : '新增';
             document.getElementById('f-id').value = g ? g.id : '';
@@ -419,8 +451,8 @@
             document.getElementById('f-vehicle').value = g ? g.vehicle_type : '';
             document.getElementById('f-price').value = g ? g.unit_price : 0;
             document.getElementById('f-currency').value = g ? (g.currency || 'CNY') : 'CNY';
-            document.getElementById('f-customer').value = g ? g.customer : '';
             document.getElementById('f-remark').value = g ? g.remark : '';
+            loadCustomerOptions(g ? g.customer : '');
             modal.show();
         }
 
@@ -458,7 +490,10 @@
                 customer: document.getElementById('f-customer').value.trim(),
                 remark: document.getElementById('f-remark').value.trim()
             };
-            if (!payload.effective_date || !payload.pno) { alert('生效日期与品番为必填项'); return; }
+            if (!payload.effective_date || !payload.pno || !payload.customer) {
+                alert('生效日期、品番与业体为必填项');
+                return;
+            }
             fetch(id ? (API + '/' + id) : API, {
                 method: id ? 'PUT' : 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -589,7 +624,7 @@
             const editId = e.target.getAttribute('data-edit');
             const delId = e.target.getAttribute('data-del');
             if (editId) {
-                if (cache[editId]) openModal(cache[editId]);
+                if (cache.items[editId]) openModal(cache.items[editId]);
             } else if (delId) {
                 del(delId);
             }

@@ -22,6 +22,7 @@ from flask import (
     Blueprint, request, jsonify, render_template, redirect, url_for,
     flash, session, make_response
 )
+from werkzeug.exceptions import HTTPException
 from utils.pagination import parse_page_per_page
 
 logger = logging.getLogger(__name__)
@@ -156,19 +157,24 @@ PAGES = {
         'title': '单价登陆',
         'model_get': _model_price,
         'date_field': 'effective_date',
-        # 单价登陆：品番单价全局共享，不做业体隔离
-        'tenant_field': None,
+        # 单价登陆：业体绑定单价，同一品番+日期允许不同业体不同单价
+        'tenant_field': 'customer',
         'keyword_fields': ['pno', 'vehicle_type', 'customer', 'remark'],
         'int_fields': [],
         'float_fields': ['unit_price'],
         'str_fields': ['pno', 'vehicle_type', 'currency', 'customer', 'remark'],
-        # Excel 导入：必填 品番 / 单价（生效日期默认今天、币种默认 CNY）
+        # Excel 导入：必填 品番 / 单价 / 业体（生效日期默认今天、币种默认 CNY）
         'upload_map': {
             '品番': 'pno', '单价': 'unit_price', '币种': 'currency',
             '生效日期': 'effective_date', '车种': 'vehicle_type',
-            '业体': 'customer', '备注': 'remark',
+            '业体': 'customer', '客户': 'customer', '备注': 'remark',
         },
-        'upload_required': {'pno': '品番', 'unit_price': '单价'},
+        'upload_required': {'pno': '品番', 'unit_price': '单价', 'customer': '业体'},
+        'export_headers': [
+            ('effective_date', '生效日期'), ('pno', '品番'), ('vehicle_type', '车种'),
+            ('unit_price', '单价'), ('currency', '币种'), ('customer', '业体'),
+            ('remark', '备注'), ('created_by_name', '操作人'), ('updated_at', '更新时间'),
+        ],
     },
 }
 
@@ -209,6 +215,16 @@ def _has_perm(user, perm_code):
     # 统一走 RBAC 有效权限（权限组 ∪ 用户覆盖），不再依赖已删除的旧权限表
     from utils.permission_utils import check_permission
     return check_permission(user.id, perm_code)
+
+
+def _require_perm_any(perms):
+    """校验多个权限中的任意一个，返回 (user, None) 或 (None, response)。"""
+    user = _current_user()
+    if user is None:
+        return None, (jsonify({'success': False, 'message': '未登录'}), 401)
+    if not any(_has_perm(user, perm) for perm in perms):
+        return None, (jsonify({'success': False, 'message': '权限不足'}), 403)
+    return user, None
 
 
 def _require_perm(perm_code):
@@ -418,6 +434,56 @@ def _to_int_arg(val):
     except (TypeError, ValueError):
         return None
     return num if num > 0 else None
+
+
+def _validate_price_customer(cfg, data, user=None, exclude_id=None, target_customer=None,
+                             allow_blank=False):
+    """单价保存校验：新数据必须绑定业体，同一业体+品番+生效日期不可重复。"""
+    if cfg is not PAGES.get('price'):
+        return None
+    from models.unit_price import UnitPrice
+    customer = (target_customer or data.get('customer') or '').strip()
+    if not customer:
+        if allow_blank:
+            customer = None
+        else:
+            return '业体为必填项'
+    pno = (data.get('pno') or '').strip()
+    effective_date = _to_date(data.get('effective_date'))
+    if not pno or not effective_date:
+        return None  # 必填/格式错误由通用校验处理
+    q = UnitPrice.query.filter(
+        UnitPrice.pno == pno,
+        UnitPrice.effective_date == effective_date,
+    )
+    if customer is None:
+        q = q.filter(UnitPrice.customer.in_(['', None]))
+        msg = f'通用价的品番「{pno}」在 {effective_date.strftime("%Y-%m-%d")} 已存在单价'
+    else:
+        q = q.filter(UnitPrice.customer == customer)
+        msg = f'业体「{customer}」的品番「{pno}」在 {effective_date.strftime("%Y-%m-%d")} 已存在单价'
+    if exclude_id:
+        q = q.filter(UnitPrice.id != exclude_id)
+    if q.first():
+        return msg
+    return None
+
+
+def _parse_json_object():
+    """解析 JSON 请求体；非法 JSON 或数组返回统一 400，避免静默当作空对象。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return None, (jsonify({'success': False,
+                               'message': '请求体必须为 JSON 对象'}), 400)
+    return data, None
+
+
+def _record_dict(record, cfg, user=None):
+    """序列化单条记录；生产入库按权限对单价脱敏。"""
+    item = record.to_dict()
+    if cfg is PAGES.get('production') and not _has_perm(user, PERM_PRODUCTION_UNMASK):
+        item['unit_price'] = '***'
+    return item
 
 
 # --------------------------------------------------------------------------
@@ -638,7 +704,7 @@ def _apply_payload(record, cfg, data):
         record.result = 'ok'
 
 
-def _apply_prod_unit_price(record, cfg, data):
+def _apply_prod_unit_price(record, cfg, data, tenant=None):
     """生产入库：服务端按「品番生效单价 × 倍数」重算单价，前端提交值一律忽略。
 
     - 有权限：按品番+入库日期取生效单价，再按 作业者+日期(+品番) 匹配倍数相乘；
@@ -658,7 +724,7 @@ def _apply_prod_unit_price(record, cfg, data):
 
     pno = (data.get('pno') or '').strip()
     on_date = _to_date(data.get(cfg['date_field'])) or datetime.now().date()
-    price, _eff, _cur = _lot_unit_price(pno, on_date)
+    price, _eff, _cur = _lot_unit_price(pno, on_date, tenant)
     base = float(price) if price is not None else 0.0
     operator = (data.get('operator') or '').strip()
     mult, _rule = _match_price_multiplier(operator, on_date, pno)
@@ -666,16 +732,56 @@ def _apply_prod_unit_price(record, cfg, data):
     return True
 
 
-def _validate_payload(cfg, data):
+def _validate_payload(cfg, data, partial=False):
     """表单必填校验：基于 upload_required（字段->中文名），返回错误信息或 None。
 
     计划登录：品番/LOT/数量/业体 必填；生产入库：品番/LOT/入库数量/作业者 必填；
     品质检查：品番/LOT/检查数量 必填；单价登陆：品番/单价 必填。日期字段另行校验格式。
+    partial=True 时只校验请求中出现的字段，供 PATCH 局部更新使用。
     """
     for field, cn in (cfg.get('upload_required') or {}).items():
+        if partial and field not in data:
+            continue
         val = data.get(field)
         if val is None or str(val).strip() == '':
             return f'{cn}为必填项'
+    return None
+
+
+def _validate_field_types(cfg, data):
+    """强校验数量/日期类型；非法输入统一返回 400，避免被静默转成 0。"""
+    qty_field = None
+    if cfg is PAGES.get('production'):
+        qty_field = ('inbound_qty', '入库数量')
+    elif cfg is PAGES.get('quality'):
+        qty_field = ('check_qty', '检查数量')
+
+    if qty_field and qty_field[0] in data:
+        raw = data.get(qty_field[0])
+        try:
+            # 禁 bool（True 会被 int() 当成 1）与小数字符串
+            text = str(raw).strip()
+            if isinstance(raw, bool) or not text.lstrip('-').isdigit():
+                raise ValueError
+            qty = int(text)
+        except (TypeError, ValueError):
+            return f'{qty_field[1]}必须为正整数'
+        if qty <= 0:
+            return f'{qty_field[1]}必须大于 0'
+
+    date_fields = list(cfg.get('datetime_fields') or [])
+    if cfg['date_field']:
+        date_fields.append(cfg['date_field'])
+    for field in date_fields:
+        val = data.get(field)
+        if val is None or str(val).strip() == '':
+            continue
+        if field in (cfg.get('datetime_fields') or []):
+            parsed = _to_datetime(val)
+        else:
+            parsed = _to_date(val)
+        if parsed is None:
+            return f'{field}格式不正确'
     return None
 
 
@@ -695,10 +801,15 @@ def _make_create_view(key):
         from app_factory import db
         Model = cfg['model_get']()
 
-        data = request.get_json(silent=True) or {}
+        data, err = _parse_json_object()
+        if err:
+            return err
         if not (data.get('pno') or '').strip():
             return jsonify({'success': False, 'message': '品番为必填项'}), 400
         msg = _validate_payload(cfg, data)
+        if msg:
+            return jsonify({'success': False, 'message': msg}), 400
+        msg = _validate_field_types(cfg, data)
         if msg:
             return jsonify({'success': False, 'message': msg}), 400
         if cfg is PAGES.get('quality'):
@@ -708,8 +819,10 @@ def _make_create_view(key):
         elif cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
             return jsonify({'success': False, 'message': '日期格式不正确'}), 400
 
-        # 业体归属：非管理员强制本人业体，管理员按表单/LOT 计划推导
         tenant = _target_tenant(user, cfg, data)
+        msg = _validate_price_customer(cfg, data, user=user, target_customer=tenant)
+        if msg:
+            return jsonify({'success': False, 'message': msg}), 400
 
         # 计划登录：同一 LOT 默认只允许登录一次（按业体独立判定）
         if cfg is PAGES.get('plan'):
@@ -731,8 +844,8 @@ def _make_create_view(key):
         _apply_payload(record, cfg, data)
         # 写入业体归属（计划登录写 customer 列，生产/品质写 tenant 列）
         _assign_tenant(record, cfg, tenant)
-        # 生产入库：单价由服务端按 品番生效单价 × 倍数 重算，忽略前端提交值
-        _apply_prod_unit_price(record, cfg, data)
+        # 生产入库：单价由服务端按 品番+业体生效单价 × 倍数 重算，忽略前端提交值
+        _apply_prod_unit_price(record, cfg, data, tenant)
         record.created_by = user.id
         # 冗余保存操作人姓名快照，账号删除后记录仍可显示文本
         record.created_by_name = getattr(user, 'username', None) or getattr(user, 'full_name', None)
@@ -741,17 +854,14 @@ def _make_create_view(key):
         if cfg is PAGES.get('quality'):
             _sync_plan_status(record.lot_no, tenant)
         db.session.commit()
-        item = record.to_dict()
-        # 无「查看单价」权限时，回包同样打码
-        if cfg is PAGES.get('production') and not _has_perm(user, PERM_PRODUCTION_UNMASK):
-            item['unit_price'] = '***'
+        item = _record_dict(record, cfg, user)
         return jsonify({'success': True, 'item': item})
 
     view.__name__ = f'{key}_create'
     return view
 
 
-def _make_update_view(key):
+def _make_update_view(key, partial=False):
     cfg = PAGES[key]
     _, _, perm_edit, _, _ = _perm_codes(key)
 
@@ -775,10 +885,21 @@ def _make_update_view(key):
             if _record_tenant(record, cfg) not in _tenant_list(user):
                 return jsonify({'success': False, 'message': '记录不存在'}), 404
 
-        data = request.get_json(silent=True) or {}
-        if not (data.get('pno') or '').strip():
-            return jsonify({'success': False, 'message': '品番为必填项'}), 400
-        msg = _validate_payload(cfg, data)
+        data, err = _parse_json_object()
+        if err:
+            return err
+        if not partial:
+            # PUT：完整替换；PATCH：仅覆盖传入字段，其余沿用当前记录
+            if not (data.get('pno') or '').strip():
+                return jsonify({'success': False, 'message': '品番为必填项'}), 400
+        else:
+            merged = _record_dict(record, cfg, user)
+            merged.update(data)
+            data = merged
+        msg = _validate_payload(cfg, data, partial=partial)
+        if msg:
+            return jsonify({'success': False, 'message': msg}), 400
+        msg = _validate_field_types(cfg, data)
         if msg:
             return jsonify({'success': False, 'message': msg}), 400
         if cfg is PAGES.get('quality'):
@@ -788,9 +909,12 @@ def _make_update_view(key):
         elif cfg['date_field'] and not _to_date(data.get(cfg['date_field'])):
             return jsonify({'success': False, 'message': '日期格式不正确'}), 400
 
-        # 本次写入归属业体：非管理员在授权集合内选择，编辑时优先保留记录原业体
         tenant = _target_tenant(user, cfg, data,
                                 current=_record_tenant(record, cfg)) or _record_tenant(record, cfg)
+        msg = _validate_price_customer(cfg, data, user=user, exclude_id=record_id,
+                                       target_customer=tenant)
+        if msg:
+            return jsonify({'success': False, 'message': msg}), 400
 
         # 计划登录：同一 LOT 默认只允许登录一次（编辑时排除自身）
         if cfg is PAGES.get('plan'):
@@ -813,19 +937,177 @@ def _make_update_view(key):
 
         _apply_payload(record, cfg, data)
         # 生产入库：单价由服务端重算，禁止前端修改
-        _apply_prod_unit_price(record, cfg, data)
+        _apply_prod_unit_price(record, cfg, data, tenant)
         _assign_tenant(record, cfg, tenant)
         # 品质检查编辑 / 计划数量变更：按包装进度重新联动计划状态
         if key in ('quality', 'plan'):
             _sync_plan_status(record.lot_no, tenant)
         db.session.commit()
-        item = record.to_dict()
-        # 无「查看单价」权限时，回包同样打码
-        if cfg is PAGES.get('production') and not _has_perm(user, PERM_PRODUCTION_UNMASK):
-            item['unit_price'] = '***'
+        item = _record_dict(record, cfg, user)
         return jsonify({'success': True, 'item': item})
 
     view.__name__ = f'{key}_update'
+    return view
+
+
+def _make_get_view(key):
+    """RESTful 单条查询：GET /mes/api/{key}/<id>。"""
+    cfg = PAGES[key]
+    perm_page, _, _, _, _ = _perm_codes(key)
+
+    def view(record_id):
+        user, err = _require_perm(perm_page)
+        if err:
+            return err
+        from app_factory import db
+        Model = cfg['model_get']()
+        record = db.session.get(Model, record_id)
+        if not record:
+            return jsonify({'success': False, 'message': '记录不存在'}), 404
+        if cfg.get('tenant_field') and not getattr(user, 'is_admin', False):
+            if _record_tenant(record, cfg) not in _tenant_list(user):
+                return jsonify({'success': False, 'message': '记录不存在'}), 404
+        return jsonify({'success': True, 'item': _record_dict(record, cfg, user)})
+
+    view.__name__ = f'{key}_get'
+    return view
+
+
+def _make_mobile_page_view(key):
+    """移动端填报页：仅注入必要配置，页面本身走同蓝图权限与登录策略。"""
+    cfg = PAGES[key]
+    perm_page, perm_add, perm_edit, _, _ = _perm_codes(key)
+
+    def view():
+        if 'user_id' not in session:
+            return redirect(url_for('main.login', next=request.url))
+        user = _current_user()
+        if not _has_perm(user, perm_page):
+            from routes import forbidden_page
+            return forbidden_page(f'您没有 {cfg["title"]} 页面的访问权限')
+
+        tenant = _record_tenant(user, {'tenant_field': 'tenant'}) if user else ''
+        # 非管理员移动端仅使用首个授权业体，避免手机上再做复杂的业体切换
+        if user and not getattr(user, 'is_admin', False):
+            tenants = _tenant_list(user)
+            tenant = tenants[0] if tenants else ''
+        draft_key = f'mes_mobile_draft_{key}_v1'
+        resp = make_response(render_template(
+            f'mes_{key}_mobile.html',
+            page_title=f'{cfg["title"]} · 手机填报',
+            mobile_cfg={
+                'apiBase': f'/mes/api/{key}',
+                'lotLookupUrl': f'/mes/api/{key}/lot_lookup',
+                'statusCheckUrl': f'/mes/api/{key}/status-check',
+                'canAdd': _has_perm(user, perm_add),
+                'canEdit': _has_perm(user, perm_edit),
+                'canUnmask': _has_perm(user, PERM_PRODUCTION_UNMASK),
+                'defaultOperator': _default_operator(user),
+                'currentTenant': tenant,
+                'isAdmin': bool(getattr(user, 'is_admin', False)),
+                'draftKey': draft_key,
+                'key': key,
+            },
+        ))
+        resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        return resp
+
+    view.__name__ = f'{key}_mobile_page'
+    return view
+
+
+def _make_status_check_view(key, by_record=False):
+    """提交前状态校验：返回计划状态、可提交数量与限制信息。
+
+    生产/品质模型无 status 列，状态来自计划登录的包装进度。
+    by_record=True 时按记录 id 取 LOT/数量；否则从查询参数 lot_no 读取。
+    """
+    cfg = PAGES[key]
+    perm_page, _, _, _, _ = _perm_codes(key)
+
+    def view(record_id=None):
+        user, err = _require_perm(perm_page)
+        if err:
+            return err
+        err = _tenant_blocked(user, cfg)
+        if err:
+            return err
+
+        from app_factory import db
+        from models.plan_login import PlanLogin
+
+        exclude_id = record_id if by_record else _to_int_arg(request.args.get('exclude_id'))
+        lot_no = (request.args.get('lot_no') or '').strip()
+        qty_raw = request.args.get('inbound_qty' if key == 'production' else 'check_qty')
+        qty = None
+        if qty_raw not in (None, ''):
+            try:
+                qty = int(str(qty_raw).strip())
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'message': '数量必须为正整数'}), 400
+            if qty <= 0:
+                return jsonify({'success': False, 'message': '数量必须大于 0'}), 400
+
+        record = None
+        if by_record:
+            Model = cfg['model_get']()
+            record = db.session.get(Model, record_id)
+            if not record:
+                return jsonify({'success': False, 'message': '记录不存在'}), 404
+            if cfg.get('tenant_field') and not getattr(user, 'is_admin', False):
+                if _record_tenant(record, cfg) not in _tenant_list(user):
+                    return jsonify({'success': False, 'message': '记录不存在'}), 404
+            lot_no = (record.lot_no or '').strip()
+            qty_field = 'inbound_qty' if key == 'production' else 'check_qty'
+            if qty is None:
+                qty = int(getattr(record, qty_field, 0) or 0)
+
+        if not lot_no:
+            return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
+        tenant = _record_tenant(record, cfg) if by_record else _resolve_lot_tenant(user, lot_no)
+
+        plan_rows = PlanLogin.query.filter(PlanLogin.lot_no == lot_no)
+        if tenant:
+            plan_rows = plan_rows.filter(PlanLogin.customer == tenant)
+        plan_rows = plan_rows.order_by(PlanLogin.id.asc()).all()
+        if not plan_rows:
+            return jsonify({'success': True, 'item': {
+                'lot_no': lot_no, 'plan_status': 'none', 'plan_qty': 0,
+                'used_qty': 0, 'remaining_qty': 0, 'can_submit': False,
+                'message': _PLAN_MISSING_MSG.format(lot_no=lot_no),
+            }})
+
+        if key == 'production':
+            limit, _source, detail = _prod_inbound_qty_limit(
+                lot_no, exclude_id=exclude_id, tenant=tenant)
+        else:
+            limit, _source, detail = _quality_qty_limit(
+                lot_no, exclude_id=exclude_id, tenant=tenant)
+        limit = limit or 0
+        plan_qty = detail.get('plan_total', 0)
+        used = detail.get('used', 0)
+        can_submit = qty is None or qty <= limit
+        if limit <= 0:
+            message = '当前 LOT 可提交数量已用完'
+        elif not can_submit:
+            message = f'提交数量超出剩余上限（剩余 {limit}）'
+        else:
+            message = f'可提交，剩余 {limit}'
+
+        info = _query_plan_lot_info(lot_no, tenant) or {}
+        return jsonify({'success': True, 'item': {
+            'lot_no': lot_no,
+            'pno': info.get('pno', ''),
+            'vehicle_type': info.get('vehicle_type', ''),
+            'plan_status': plan_rows[0].status or 'pending',
+            'plan_qty': plan_qty,
+            'used_qty': used,
+            'remaining_qty': limit,
+            'can_submit': can_submit,
+            'message': message,
+        }})
+
+    view.__name__ = f'{key}_status_check'
     return view
 
 
@@ -1075,7 +1357,7 @@ _TEMPLATE_NOTES = {
     'check_qty': '包装数量，整数，不得超过计划登录数量',
     'unit_price': '单价，数字；生产入库单价由系统自动计算，无需填写',
     'currency': '币种，如 CNY / JPY / USD，缺省 CNY',
-    'customer': '业体名称，需与业体主数据一致',
+    'customer': '业体名称，需与业体主数据一致；单价登陆必填，不同业体可有不同单价',
     'vehicle_type': '车种',
     'operator': '作业者姓名',
     'checker': '检查员姓名',
@@ -1117,14 +1399,23 @@ def _make_upload_view(key):
             return jsonify({'success': False, 'message': '未读取到有效数据行'}), 400
 
         field_to_header = _map_columns(list(rows[0][1].keys()), cfg.get('upload_map') or {})
-        # 校验必填列是否存在于表头中
-        required = cfg.get('upload_required') or {}
+        # 旧模板可能没有业体列：管理员留空作为通用价，其他用户回填授权业体
+        allow_blank_price = cfg is PAGES.get('price') and 'customer' not in field_to_header
+        # 非管理员无论模板是否含业体列，均按授权业体回填，不允许导入通用价
+        if allow_blank_price and not getattr(user, 'is_admin', False):
+            field_to_header['customer'] = next(
+                (cn for cn, field in (cfg.get('upload_map') or {}).items() if field == 'customer'),
+                '业体')
+        required = {k: v for k, v in (cfg.get('upload_required') or {}).items()
+                    if not (allow_blank_price and not field_to_header.get('customer')
+                            and k == 'customer')}
         missing_cols = [cn for field, cn in required.items() if field not in field_to_header]
         if missing_cols:
             return jsonify({'success': False,
                             'message': f'Excel 缺少必需列：{"、".join(missing_cols)}'}), 400
 
-        success, errors = _import_rows(user, cfg, rows, field_to_header, required)
+        success, errors = _import_rows(user, cfg, rows, field_to_header, required,
+                                       allow_blank_price=allow_blank_price)
         return jsonify({
             'success': True,
             'imported': len(success),
@@ -1137,7 +1428,7 @@ def _make_upload_view(key):
     return view
 
 
-def _import_rows(user, cfg, rows, field_to_header, required):
+def _import_rows(user, cfg, rows, field_to_header, required, allow_blank_price=False):
     """逐行导入：返回 (成功写入的 dict 列表, 错误明细列表)。"""
     from app_factory import db
     Model = cfg['model_get']()
@@ -1147,18 +1438,41 @@ def _import_rows(user, cfg, rows, field_to_header, required):
     batch_lot_qty = {}
     # 计划登录：同批次已出现的 LOT，用于同文件重复登录去重
     batch_plan_lots = set()
+    # 单价导入：本批次已出现的 (业体, 品番, 生效日期)，防止同文件重复
+    batch_price_keys = set()
     # 品质检查：记录本批次涉及 (LOT, 业体)，提交后统一联动计划状态
     quality_lots = {}
     can_unmask = _has_perm(user, PERM_PRODUCTION_UNMASK)
 
     for row_no, cells in rows:
         data = {field: cells.get(header, '') for field, header in field_to_header.items()}
+        # 单价缺省生效日期为今天，保证「已存在单价」校验与落库口径一致
+        if cfg is PAGES.get('price') and not (data.get('effective_date') or '').strip():
+            data['effective_date'] = datetime.now().strftime('%Y-%m-%d')
 
         # 业体隔离：非管理员强制归属本人业体，忽略表格中填写的业体值；
         # 计划登录提前回填业体，避免非管理员因必填「业体」列留空而整行失败
         tenant = _target_tenant(user, cfg, data)
-        if cfg.get('tenant_field') and tenant and not getattr(user, 'is_admin', False):
-            data[cfg['tenant_field']] = tenant
+        if cfg.get('tenant_field'):
+            if tenant:
+                data[cfg['tenant_field']] = tenant
+            elif cfg is PAGES.get('price') and getattr(user, 'is_admin', False) and allow_blank_price:
+                pass  # 管理员导入旧模板可留空，作为通用价兼容
+        # 单价导入：同一业体+品番+生效日期不可重复（含本批次内重复）；
+        # 旧模板无业体列时仅管理员允许空值（通用价），其他用户必须带业体
+        if cfg is PAGES.get('price'):
+            msg = _validate_price_customer(cfg, data, user=user,
+                                           allow_blank=allow_blank_price
+                                           and getattr(user, 'is_admin', False))
+            if msg:
+                errors.append({'row': row_no, 'message': msg})
+                continue
+            batch_key = ((data.get('customer') or '').strip(), (data.get('pno') or '').strip(),
+                         str(data.get('effective_date') or ''))
+            if batch_key in batch_price_keys:
+                errors.append({'row': row_no, 'message': '同一业体+品番+生效日期在本文件中重复'})
+                continue
+            batch_price_keys.add(batch_key)
 
         # 行级必填校验：逐字段收集缺失项，附行号便于用户定位
         blanks = [cn for field, cn in required.items() if not _cell_text(data.get(field))]
@@ -1226,7 +1540,7 @@ def _import_rows(user, cfg, rows, field_to_header, required):
             # 无「查看单价」权限时不写入真实单价（保持 0），避免越权读取。
             if cfg is PAGES.get('production'):
                 if can_unmask:
-                    _apply_prod_unit_price(record, cfg, data)
+                    _apply_prod_unit_price(record, cfg, data, tenant)
                 else:
                     record.unit_price = 0
                 lot_no = (data.get('lot_no') or '').strip()
@@ -1608,19 +1922,28 @@ def _sync_plan_status(lot_no, tenant=''):
     update_q.update({'status': new_status}, synchronize_session=False)
 
 
-def _lot_unit_price(pno, on_date):
-    """按品番取生效日期 <= on_date 的最新单价；无生效日期约束时取最新一条。
+def _lot_unit_price(pno, on_date, customer=None):
+    """按品番+业体取生效日期 <= on_date 的最新单价。
 
+    优先精确业体价；无精确价时回退历史空业体通用价，避免串用其他业体价格。
     返回 (单价float, 生效日期str, 币种) 或 (None, '', '')。
     """
     if not pno:
         return None, '', ''
     from models.unit_price import UnitPrice
-    q = UnitPrice.query.filter_by(pno=pno)
+    customer = (customer or '').strip()
+    q = UnitPrice.query.filter(UnitPrice.pno == pno)
     if on_date:
         # 只取不晚于入库日期的单价，保证历史单价可复现
         q = q.filter(UnitPrice.effective_date <= on_date)
-    row = q.order_by(UnitPrice.effective_date.desc(), UnitPrice.id.desc()).first()
+    orders = (UnitPrice.effective_date.desc(), UnitPrice.id.desc())
+    if customer:
+        # SQLite 中 CASE 排序让精确业体价优先于空业体通用价
+        row = q.filter((UnitPrice.customer == customer) | (UnitPrice.customer.in_(['', None]))) \
+               .order_by((UnitPrice.customer == customer).desc(), *orders).first()
+    else:
+        row = q.filter(UnitPrice.customer.in_(['', None])) \
+               .order_by(*orders).first()
     if not row:
         return None, '', ''
     return (float(row.unit_price) if row.unit_price is not None else 0,
@@ -1696,6 +2019,10 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             return jsonify({'success': False, 'message': 'LOT NO 不能为空'}), 400
         # 业体归属：多业体账号在授权集合内定位该 LOT 的计划业体
         tenant = _resolve_lot_tenant(user, lot_no)
+        # 管理员默认不限业体；指定业体或 LOT 计划只有唯一业体时按该业体取价
+        if getattr(user, 'is_admin', False):
+            tenant = (request.args.get('tenant') or request.args.get('customer')
+                      or _unique_plan_tenant(lot_no))
 
         # 生产入库改用计划登录数据源：无计划记录直接阻断，必须等生管登录计划
         # 计划登录页数据源 lot_login_info 为共享主数据，不做业体过滤
@@ -1713,7 +2040,8 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
         # 计划登录专用：仅判断该品番是否已登录单价，未登录时前端提示去登录
         if with_price_check:
             on_date = _to_date(request.args.get('date')) or datetime.now().date()
-            price, eff, currency = _lot_unit_price(data.get('pno'), on_date)
+            price, eff, currency = _lot_unit_price(data.get('pno'), on_date,
+                                                   tenant or data.get('customer'))
             data['price_registered'] = price is not None
             data['price_effective_date'] = eff
             data['price_currency'] = currency
@@ -1721,7 +2049,8 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
             on_date = _to_date(request.args.get('date')) or datetime.now().date()
             # 无「查看单价」权限时不回传真实单价（倍数规则仍返回，但单价置空）
             can_unmask = _has_perm(user, PERM_PRODUCTION_UNMASK)
-            price, eff, currency = _lot_unit_price(data.get('pno'), on_date)
+            price, eff, currency = _lot_unit_price(data.get('pno'), on_date,
+                                                   tenant or data.get('customer'))
             data['unit_price'] = (price if price is not None else '') if can_unmask else ''
             data['price_effective_date'] = eff if can_unmask else ''
             data['currency'] = currency if can_unmask else ''
@@ -1860,7 +2189,7 @@ def production_operators():
 # --------------------------------------------------------------------------
 def customer_list():
     """GET /mes/api/customers 供计划登录/单价登陆业体下拉使用。"""
-    user, err = _require_perm('can_mes_plan')
+    user, err = _require_perm_any(['can_mes_plan', 'can_mes_price'])
     if err:
         return err
 
@@ -2068,6 +2397,20 @@ for _key, _cfg in PAGES.items():
     mes_mod_bp.add_url_rule(
         f'/api/{_key}/<int:record_id>', endpoint=f'{_key}_update',
         view_func=_make_update_view(_key), methods=['PUT'])
+    if _key in ('production', 'quality'):
+        # 单条查询 / 局部更新 / 提交前状态校验：本次仅生产与品质两个业务模块开放
+        mes_mod_bp.add_url_rule(
+            f'/api/{_key}/<int:record_id>', endpoint=f'{_key}_patch',
+            view_func=_make_update_view(_key, partial=True), methods=['PATCH'])
+        mes_mod_bp.add_url_rule(
+            f'/api/{_key}/<int:record_id>', endpoint=f'{_key}_get',
+            view_func=_make_get_view(_key), methods=['GET'])
+        mes_mod_bp.add_url_rule(
+            f'/api/{_key}/status-check', endpoint=f'{_key}_status_check',
+            view_func=_make_status_check_view(_key), methods=['GET'])
+        mes_mod_bp.add_url_rule(
+            f'/api/{_key}/<int:record_id>/status-check', endpoint=f'{_key}_record_status_check',
+            view_func=_make_status_check_view(_key, by_record=True), methods=['GET'])
     mes_mod_bp.add_url_rule(
         f'/api/{_key}/<int:record_id>', endpoint=f'{_key}_delete',
         view_func=_make_delete_view(_key), methods=['DELETE'])
@@ -2083,6 +2426,14 @@ for _key, _cfg in PAGES.items():
         mes_mod_bp.add_url_rule(
             f'/api/{_key}/template', endpoint=f'{_key}_template',
             view_func=_make_template_view(_key), methods=['GET'])
+
+# 移动端填报页（生产入库 / 品质检查）
+mes_mod_bp.add_url_rule(
+    '/production/mobile', endpoint='production_mobile_page',
+    view_func=_make_mobile_page_view('production'), methods=['GET'])
+mes_mod_bp.add_url_rule(
+    '/quality/mobile', endpoint='quality_mobile_page',
+    view_func=_make_mobile_page_view('quality'), methods=['GET'])
 
 # 计划登录专属：LOT 反查 + 业体主数据
 mes_mod_bp.add_url_rule(
@@ -2109,6 +2460,15 @@ mes_mod_bp.add_url_rule(
 mes_mod_bp.add_url_rule(
     '/api/customers/admin/<int:record_id>', endpoint='customer_admin_delete',
     view_func=customer_admin_delete, methods=['DELETE'])
+
+# MES API 的 HTTP 异常统一返回 JSON；页面仍走全局错误页
+@mes_mod_bp.errorhandler(HTTPException)
+def _mes_api_http_error(e):
+    """仅 /mes/api/ 路径返回 JSON，避免前端解析 HTML 错误页失败。"""
+    if not request.path.startswith('/mes/api/'):
+        return e
+    return jsonify({'success': False, 'message': e.description or '请求失败'}), e.code
+
 
 # 单价倍数规则（单价登陆页维护）
 mes_mod_bp.add_url_rule(

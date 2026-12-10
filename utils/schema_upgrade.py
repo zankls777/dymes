@@ -90,6 +90,8 @@ COLUMN_UPGRADES = {
     ],
     'unit_price': [
         ('created_by_name', 'VARCHAR(80)'),
+        # 业体绑定单价：同一品番+日期允许不同业体不同单价；空值保留历史通用价
+        ('customer', 'VARCHAR(100)'),
     ],
     'customer': [
         ('created_by_name', 'VARCHAR(80)'),
@@ -170,6 +172,11 @@ COLUMN_UPGRADES = {
 # 索引清单：CREATE INDEX IF NOT EXISTS 语句（幂等）
 # ---------------------------------------------------------------------------
 INDEX_STATEMENTS = [
+    # 单价按业体匹配：品番+业体+生效日期，支持精确业体优先查询
+    "CREATE INDEX IF NOT EXISTS idx_unit_price_pno_customer_date "
+    "ON unit_price(pno, customer, effective_date)",
+    "CREATE INDEX IF NOT EXISTS idx_unit_price_customer_pno_date "
+    "ON unit_price(customer, pno, effective_date)",
     # 补线返回确认：同一 LOT + 回路号唯一（回路号忽略大小写），历史重复先由 _dedupe 清理
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_wrc_lot_circuit "
     "ON wire_return_confirm(lot_no, circuit_no COLLATE NOCASE)",

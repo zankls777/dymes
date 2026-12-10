@@ -225,7 +225,9 @@ def create_app():
         from flask import request, session, redirect, url_for, jsonify, flash
 
         def _wants_json():
-            if request.path.startswith('/api/') or request.path.startswith('/rbac/api/'):
+            if (request.path.startswith('/api/')
+                    or request.path.startswith('/rbac/api/')
+                    or request.path.startswith('/mes/api/')):
                 return True
             if request.is_json:
                 return True
@@ -832,7 +834,8 @@ def create_app():
             from flask import request, has_request_context
             if not has_request_context():
                 return False
-            if request.path.startswith('/api/'):
+            if (request.path.startswith('/api/')
+                    or request.path.startswith('/mes/api/')):
                 return True
             accept = request.headers.get('Accept', '')
             return 'application/json' in accept and 'text/html' not in accept

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
+    <title>{{ page_title }} - 大焱资料管理系统</title>
+    <link href="{{ url_for('static', filename='css/bootstrap.min.css') }}" rel="stylesheet">
+    <link href="{{ url_for('static', filename='css/font-awesome.min.css') }}" rel="stylesheet">
+    {% include '_styles.html' %}
+    <style>
+        body { background: #f4f6f9; padding-bottom: env(safe-area-inset-bottom); }
+        .m-wrap { max-width: 560px; margin: 0 auto; padding: 10px 12px 90px; }
+        .m-card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.05); }
+        .m-title { font-size: 1.05rem; font-weight: 700; margin: 0 0 10px; }
+        .m-label { font-size: .95rem; font-weight: 600; color: #495057; margin-bottom: 5px; }
+        .m-input, .m-select, .m-textarea { width: 100%; min-height: 48px; font-size: 16px; border: 1px solid #ced4da; border-radius: 8px; padding: 8px 10px; }
+        .m-textarea { min-height: 76px; resize: none; }
+        .m-row { margin-bottom: 12px; }
+        .m-hint { font-size: .85rem; color: #6c757d; margin-top: 4px; }
+        .m-info { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+        .m-info span { display: block; font-size: 1rem; font-weight: 700; color: #212529; word-break: break-all; }
+        .m-info .text-success { color: #198754 !important; }
+        .m-btn { width: 100%; min-height: 50px; font-size: 1.05rem; font-weight: 700; border-radius: 10px; }
+        .m-draft { display: none; border-left: 4px solid #ffc107; }
+        #m-alert { display: none; position: sticky; top: 0; z-index: 20; border-radius: 8px; }
+    </style>
+</head>
+<body>
+    <div id="m-alert" class="alert" role="alert"></div>
+    <div class="m-wrap">
+        {% include '_navbar.html' %}
+
+        <div class="m-card">
+            <h5 class="m-title"><i class="fa fa-check-square-o text-primary mr-1"></i>{{ page_title }}</h5>
+            <div class="m-hint">扫 LOT 后自动带出品番/车种，填包装数量即可提交；断网会自动暂存。</div>
+        </div>
+
+        <div id="m-draft" class="m-card m-draft">
+            <div class="m-label">检测到未提交草稿</div>
+            <div id="m-draft-info" class="m-hint"></div>
+            <button type="button" class="btn btn-outline-warning m-btn mt-2" id="m-draft-restore">恢复草稿</button>
+        </div>
+
+        <div class="m-card">
+            <div class="m-row">
+                <label class="m-label" for="f-lot">LOT NO（扫码）</label>
+                <input id="f-lot" class="m-input scan-input" autocomplete="off" placeholder="扫描或输入 LOT">
+                <div id="m-lot-msg" class="m-hint">等待扫码…</div>
+            </div>
+            <div class="m-info">
+                <div><div class="m-label">品番</div><span id="v-pno">—</span></div>
+                <div><div class="m-label">车种</div><span id="v-vehicle">—</span></div>
+                <div><div class="m-label">计划数量</div><span id="v-plan-qty">—</span></div>
+                <div><div class="m-label">剩余可提交</div><span id="v-remain" class="text-success">—</span></div>
+            </div>
+            <div class="m-row mt-3">
+                <label class="m-label" for="f-date">包装时间</label>
+                <input id="f-date" class="m-input" type="date">
+            </div>
+            <div class="m-row">
+                <label class="m-label" for="f-qty">检查数量</label>
+                <input id="f-qty" class="m-input" type="number" inputmode="numeric" min="1" step="1" placeholder="请输入正整数">
+            </div>
+            <div class="m-row">
+                <label class="m-label" for="f-checker">检查员</label>
+                <input id="f-checker" class="m-input" autocomplete="off">
+            </div>
+            <div class="m-row">
+                <label class="m-label" for="f-operator">作业者</label>
+                <input id="f-operator" class="m-input" autocomplete="off">
+            </div>
+            <div class="m-row">
+                <label class="m-label" for="f-remark">备注（选填）</label>
+                <textarea id="f-remark" class="m-textarea" maxlength="500"></textarea>
+            </div>
+            <button type="button" class="btn btn-primary m-btn" id="btn-submit">提交检查</button>
+        </div>
+    </div>
+
+    <script>
+        window.MES_MOBILE_CFG = {{ mobile_cfg|tojson }};
+    </script>
+    <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/pda_bridge.js') }}?v={{ asset_v('js/pda_bridge.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/pages/mes_mobile_common.js') }}?v={{ asset_v('js/pages/mes_mobile_common.js') }}"></script>
+    <script defer src="{{ url_for('static', filename='js/pages/mes_quality_mobile.js') }}?v={{ asset_v('js/pages/mes_quality_mobile.js') }}"></script>
+</body>
+</html>

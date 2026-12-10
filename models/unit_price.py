@@ -14,6 +14,9 @@ class UnitPrice(db.Model):
         Index('idx_unit_price_date', 'effective_date'),
         Index('idx_unit_price_pno', 'pno'),
         Index('idx_unit_price_pno_date', 'pno', 'effective_date'),
+        # 单价按业体匹配：同品番+日期允许不同业体价格
+        Index('idx_unit_price_pno_customer_date', 'pno', 'customer', 'effective_date'),
+        Index('idx_unit_price_customer_pno_date', 'customer', 'pno', 'effective_date'),
     )
 
     id = db.Column(db.Integer, primary_key=True)

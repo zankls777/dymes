@@ -171,27 +171,28 @@ def _sum_by_lot(Model, qty_field, date_field, date_from, date_to,
 
 
 def _pno_price_info_map(pnos):
-    """批量取品番最新单价与币种：返回 {pno: (price, currency)}。
+    """批量取单价：返回 {(pno, customer): (price, currency)}。
 
-    作为「单价（基价）」列：取生效日期不晚于今天的最新一条。
-    最终单价优先用生产入库快照；无入库记录时回退该基价。
+    customer 为空的键保存历史通用价；具名业体键保存精确价。
+    取生效日期不晚于今天的最新一条，由调用方按业体优先、通用价回退。
     """
     if not pnos:
         return {}
-    from app_factory import db
+    from app_factory import db  # noqa: F401 保证 session 可用
     from models.unit_price import UnitPrice
     today = date.today()
-    result = {}
     rows = (UnitPrice.query.filter(UnitPrice.pno.in_(list(pnos)))
             .order_by(UnitPrice.pno.asc(), UnitPrice.effective_date.desc(), UnitPrice.id.desc())
             .all())
+    result = {}
     for r in rows:
-        if r.pno in result:
-            continue
         if r.effective_date and r.effective_date > today:
             continue
-        if r.unit_price is not None:
-            result[r.pno] = (float(r.unit_price), (r.currency or 'CNY').upper())
+        if r.unit_price is None:
+            continue
+        key = ((r.pno or '').strip(), (r.customer or '').strip())
+        if key not in result:
+            result[key] = (float(r.unit_price), (r.currency or 'CNY').upper())
     return result
 
 
@@ -388,12 +389,13 @@ def _build_settlement(date_from, date_to, operator=None,
 
     def _base_row(pno, lot, op):
         """构造一行公共字段：数量/金额由调用方按记录覆盖。"""
-        base_price, currency = price_info.get(pno, (0.0, 'CNY'))
+        row_tenant = plan_tenant_map.get((pno, lot), '')
+        base_price, currency = price_info.get((pno, row_tenant)) or price_info.get((pno, ''), (0.0, 'CNY'))
         # 计划量跨期取全量，保证「11月计划、12月包装」的 LOT 仍能显示计划数量
         plan_qty = int(plan_map_all.get((pno, lot), 0))
         return {
             'pno': pno, 'lot_no': lot, 'operator': op,
-            'tenant': plan_tenant_map.get((pno, lot), ''),
+            'tenant': row_tenant,
             'lot_qty': plan_qty, 'plan_qty': plan_qty,
             'work_qty': 0, 'pack_qty': 0, 'pack_time': '',
             'price': round(base_price, 4) if base_price else '',
