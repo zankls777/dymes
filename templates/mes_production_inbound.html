@@ -75,11 +75,9 @@
                         <div class="d-flex justify-content-between align-items-center">
                             <h5 class="card-title mb-0"><i class="fa fa-truck mr-1 text-primary"></i>{{ page_title }}</h5>
                             <div class="d-flex gap-2 flex-wrap">
-                                {# 手机填报入口：一线员工可直接打开该轻量页面，链接可复制分享 #}
-                                <a class="btn btn-outline-primary" id="btn-mobile-entry"
-                                   href="{{ url_for('mes_mod.production_mobile_page') }}">
-                                    <i class="fa fa-mobile fa-lg mr-1" aria-hidden="true"></i> 手机填报
-                                </a>
+                                {# 手机填报入口：按钮隐藏，仅保留链接供「复制链接」使用，避免一线员工误点 #}
+                                <a class="d-none" id="btn-mobile-entry"
+                                   href="{{ url_for('mes_mod.production_mobile_page') }}"></a>
                                 <button type="button" class="btn btn-outline-secondary" id="btn-copy-mobile" title="复制手机填报链接，便于发送到手机或分享">
                                     <i class="fa fa-share-alt mr-1" aria-hidden="true"></i> 复制链接
                                 </button>

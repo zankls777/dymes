@@ -161,20 +161,20 @@ def _merge_org_options(presets, used):
 
 
 def _tenant_options():
-    """业体下拉选项：业体主数据（复用历史 Customer 模型）+ 用户表已绑定值。"""
+    """业体下拉选项：仅取有效业体主数据（Customer 中 is_active 的记录）。
+
+    不并入用户表的历史已绑定值：业体从主数据删除后，残留在 UserInfo.tenant /
+    tenant_scope 里的旧值不应再出现在「可选择」下拉中。
+    编辑历史用户时若其绑定业体已失效，前端 fillTenantOptions 会自动补一个兜底
+    选项用于回显，避免保存时被静默清空，因此此处无需把残留值并入候选。
+    """
     from models.customer import Customer
     presets = [name for (name,) in
                db.session.query(Customer.cust_name)
                .filter(Customer.is_active == True, Customer.cust_name.isnot(None),
                        Customer.cust_name != '')
                .order_by(Customer.sort_no.asc(), Customer.cust_name.asc()).all()]
-    # 用户已绑定的业体：同时收集主业体列与多业体集合列（逗号分隔需拆分）
-    used = list(_distinct_user_values(UserInfo.tenant))
-    for (scope,) in (db.session.query(UserInfo.tenant_scope)
-                     .filter(UserInfo.tenant_scope.isnot(None), UserInfo.tenant_scope != '')
-                     .all()):
-        used.extend(parse_tenants(scope))
-    return _merge_org_options(_clean_org_list(presets), _clean_org_list(used))
+    return _clean_org_list(presets)
 
 
 def _parse_expire_at(value):

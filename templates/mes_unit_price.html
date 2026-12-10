@@ -585,11 +585,25 @@
                     document.getElementById('c-active').value = c.is_active ? '1' : '0';
                 }
             } else if (did) {
-                if (!confirm('确认删除该业体？')) return;
+                if (!confirm('确认删除该业体？删除后该业体将从所有账号解绑。')) return;
+                const btn = e.target.closest('button');
+                if (btn) { btn.disabled = true; btn.textContent = '删除中…'; }
                 fetch('/mes/api/customers/admin/' + did, {method: 'DELETE'})
                     .then(r => r.json())
-                    .then(res => { if (res.success) loadCustAdmin(); else alert(res.message || '删除失败'); })
-                    .catch(() => alert('删除失败'));
+                    .then(res => {
+                        if (res.success) {
+                            loadCustAdmin();
+                            if (res.message) alert(res.message);
+                        } else {
+                            alert(res.message || '删除失败');
+                            // 失败时恢复按钮可用，避免卡死
+                            if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+                        }
+                    })
+                    .catch(() => {
+                        alert('删除失败');
+                        if (btn) { btn.disabled = false; btn.textContent = '删除'; }
+                    });
             }
         });
 

@@ -45,6 +45,10 @@
 
         <div class="m-card">
             <div class="m-row">
+                <label class="m-label" for="f-date">入库日期 <span style="font-weight:400;font-size:.82rem;color:#6c757d;">（默认当天，可修改）</span></label>
+                <input id="f-date" class="m-input" type="date">
+            </div>
+            <div class="m-row">
                 <label class="m-label" for="f-lot">LOT NO（扫码）</label>
                 <input id="f-lot" class="m-input scan-input" autocomplete="off" placeholder="扫描或输入 LOT">
                 <div id="m-lot-msg" class="m-hint">等待扫码…</div>
@@ -54,10 +58,6 @@
                 <div><div class="m-label">车种</div><span id="v-vehicle">—</span></div>
                 <div><div class="m-label">计划数量</div><span id="v-plan-qty">—</span></div>
                 <div><div class="m-label">剩余可提交</div><span id="v-remain" class="text-success">—</span></div>
-            </div>
-            <div class="m-row mt-3">
-                <label class="m-label" for="f-date">入库日期</label>
-                <input id="f-date" class="m-input" type="date">
             </div>
             <div class="m-row">
                 <label class="m-label" for="f-qty">入库数量</label>

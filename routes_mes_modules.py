@@ -1189,10 +1189,10 @@ def _make_delete_view(key):
                 return jsonify({'success': False,
                                 'message': '该 LOT 已进入品质检查(包装)工序，禁止删除生产入库。'}), 400
 
-        # 品质检查 / 计划删除后需回算计划状态（可能由「完成」复原为「未完成」）
-        lot_no = record.lot_no
+        # 仅计划/品质删除后需按 LOT 回算计划状态；单价等模块无 lot_no 字段，不能无条件读取
+        lot_no = getattr(record, 'lot_no', None)
         db.session.delete(record)
-        if key in ('quality', 'plan'):
+        if key in ('quality', 'plan') and lot_no:
             db.session.flush()          # 先落地删除，再汇总剩余包装数量
             _sync_plan_status(lot_no, record_tenant)
         db.session.commit()
@@ -2339,9 +2339,40 @@ def customer_admin_delete(record_id):
     record = db.session.get(Customer, record_id)
     if not record:
         return jsonify({'success': False, 'message': '业体不存在'}), 404
+    deleted_name = (record.cust_name or '').strip()
     db.session.delete(record)
+    # 联动清理用户对该业体的残留绑定：已删除业体不应继续留在用户的 tenant / tenant_scope，
+    # 否则该账号会因绑定不存在的业体而查不到任何 MES 数据
+    removed_users = _strip_tenant_from_users(deleted_name) if deleted_name else 0
     db.session.commit()
-    return jsonify({'success': True})
+    resp = {'success': True}
+    if removed_users:
+        resp['message'] = '已删除业体，并解除 %d 个账号的绑定' % removed_users
+    return jsonify(resp)
+
+
+def _strip_tenant_from_users(tenant_name):
+    """从所有用户绑定中移除指定业体，返回受影响用户数。
+
+    tenant_scope 为逗号分隔集合，移除后重新写入（tenant 取剩余首个）；
+    无剩余业体时二者置空。命中用户会同步失效权限/业体缓存。
+    """
+    from models.user_info import UserInfo
+    from utils.tenant_scope import parse_tenants, apply_tenants
+
+    affected = 0
+    for u in UserInfo.query.all():
+        # 保序合并：主业体在前，其余按 tenant_scope 原顺序
+        ordered = parse_tenants(u.tenant_scope)
+        primary = (u.tenant or '').strip()
+        if primary and primary not in ordered:
+            ordered.insert(0, primary)
+        if tenant_name not in ordered:
+            continue
+        ordered.remove(tenant_name)
+        apply_tenants(u, ordered)
+        affected += 1
+    return affected
 
 
 # --------------------------------------------------------------------------
