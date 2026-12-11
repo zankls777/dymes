@@ -6,6 +6,7 @@
 import os
 import re
 import sys
+import unittest
 
 import requests
 
@@ -31,18 +32,14 @@ def load_admin_password():
     return ''
 
 
-# 测试文件缺失时提前退出，避免用 FileNotFoundError 干扰判断
+# 测试文件缺失时提前跳过，避免用 FileNotFoundError / sys.exit 干扰 unittest 发现机制
 missing = [p for p in (DIFF, DXF_RW, DXF_BASE) if not os.path.isfile(p)]
 if missing:
-    print('跳过：缺少测试文件')
-    for p in missing:
-        print('  -', p)
-    sys.exit(2)
+    raise unittest.SkipTest('跳过：缺少测试文件 ' + ', '.join(missing))
 
 password = load_admin_password()
 if not password:
-    print('跳过：未找到管理员密码（设置 BOM3_ADMIN_PASSWORD 或确保 instance/admin_initial_password.txt 存在）')
-    sys.exit(2)
+    raise unittest.SkipTest('跳过：未找到管理员密码（设置 BOM3_ADMIN_PASSWORD 或确保 instance/admin_initial_password.txt 存在）')
 
 s = requests.Session()
 
