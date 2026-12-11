@@ -179,7 +179,7 @@
                                         <th>操作</th>
                                     </tr>
                                 </thead>
-                                <tbody>
+                                <tbody id="productsTableBody">
                                     {% if products %}
                                         {% for product in products %}
                                             <tr data-product-id="{{ product.id }}">
@@ -262,7 +262,7 @@
                         </div>
 
                         <!-- 分页控件 -->
-                        <nav aria-label="分页导航" class="mt-3">
+                        <nav aria-label="分页导航" class="mt-3" id="productsPaginationNav">
                             <!-- 第一行：所有分页控件水平排列 -->
                             <div class="d-flex justify-content-center align-items-center mb-3" style="height: 38px;">
                                 <!-- 每页数量选择 -->
@@ -562,6 +562,9 @@
         document.addEventListener('DOMContentLoaded', function() {
             // 初始化批量删除模式标志
             window.isBatchDeleteMode = false;
+
+            // 分页链接异步加载绑定（搜索/筛选的局部刷新由 afterFilterRendered 重新绑定）
+            if (typeof bindPaginationLinks === 'function') bindPaginationLinks();
             
             // 初始化批量删除按钮模式
             const batchDeleteBtn = document.getElementById('batchDeleteBtn');
@@ -1845,19 +1848,53 @@
             });
         }
 
-        // 应用筛选
-        function applyFilter() {
+        // 收集筛选参数（跳过空值）
+        function collectFilterParams() {
             const formData = new FormData(document.getElementById('filterForm'));
-            const filterParams = {};
-            
-            for (let [key, value] of formData.entries()) {
-                if (value.trim()) {
-                    filterParams[key] = value.trim();
-                }
+            const params = {};
+            for (const [key, value] of formData.entries()) {
+                const v = String(value == null ? '' : value).trim();
+                if (v) params[key] = v;
             }
-            
-            const queryString = new URLSearchParams(filterParams).toString();
-            window.location.href = `/products?${queryString}`;
+            return params;
+        }
+
+        // 应用筛选：异步拉取结果并局部刷新表格，不触发整页跳转
+        function applyFilter() {
+            const params = collectFilterParams();
+            const query = new URLSearchParams(params).toString();
+            loadProducts(query ? `/products?${query}` : '/products');
+        }
+
+        // 异步加载指定 URL 的产品列表，局部替换表格与分页区域
+        function loadProducts(url) {
+            fetch(url, { headers: { 'X-Requested-With': 'Fetch' } })
+                .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+                .then(html => {
+                    const doc = new DOMParser().parseFromString(html, 'text/html');
+                    const tbody = doc.getElementById('productsTableBody');
+                    const nav = doc.getElementById('productsPaginationNav');
+                    if (!tbody || !nav) throw new Error('响应内容不完整');
+                    document.getElementById('productsTableBody').innerHTML = tbody.innerHTML;
+                    document.getElementById('productsPaginationNav').innerHTML = nav.innerHTML;
+                    // URL 同步到当前筛选/分页状态，不刷新页面
+                    window.history.pushState({}, '', url);
+                    afterFilterRendered();
+                })
+                .catch(err => {
+                    console.error('加载产品列表失败:', err);
+                    alert('操作失败，请重试');
+                });
+        }
+
+        // 筛选结果局部刷新后的收尾：重置参考 EO 加载标志并重新加载、清空批量选择状态
+        function afterFilterRendered() {
+            referenceEoLoaded = false;
+            loadingInProgress = false;
+            if (typeof loadReferenceEos === 'function') loadReferenceEos();
+            if (typeof resetCheckboxSelection === 'function') resetCheckboxSelection();
+            if (typeof updateSelectedCount === 'function') updateSelectedCount();
+            bindPaginationLinks();
         }
 
         // 清空单个搜索字段
@@ -1874,10 +1911,10 @@
             }
         }
 
-        // 清空筛选
+        // 清空筛选：异步回到无筛选结果
         function clearFilter() {
             document.getElementById('filterForm').reset();
-            window.location.href = '/products';
+            applyFilter();
         }
 
         // 分页相关函数
@@ -1885,7 +1922,7 @@
             const url = new URL(window.location);
             url.searchParams.set('per_page', perPage);
             url.searchParams.set('page', 1); // 重置到第一页
-            window.location.href = url.toString();
+            loadProducts(url.toString());
         }
 
         function jumpToPage() {
@@ -1899,7 +1936,19 @@
             
             const url = new URL(window.location);
             url.searchParams.set('page', targetPage);
-            window.location.href = url.toString();
+            loadProducts(url.toString());
+        }
+
+        // 分页链接点击拦截：异步加载目标页，避免整页刷新；新链接在每次局部刷新后重新绑定
+        function bindPaginationLinks() {
+            document.querySelectorAll('#productsPaginationNav .page-link').forEach(link => {
+                link.addEventListener('click', function (e) {
+                    const href = this.getAttribute('href');
+                    if (!href || href === '#') { e.preventDefault(); return; }
+                    e.preventDefault();
+                    loadProducts(href);
+                });
+            });
         }
 
         // 显示品番冲突处理模态框
