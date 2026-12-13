@@ -135,6 +135,32 @@
             border-radius: 4px;
             border: 1px solid #dee2e6;
         }
+        /* 批量操作工具条：未选中时隐藏，避免页面打开即处于“选择状态” */
+        .batch-action-toolbar {
+            display: none;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            margin-bottom: 16px;
+            border: 1px solid #b6d4fe;
+            border-radius: 4px;
+            background-color: #eef5ff;
+        }
+        .batch-action-toolbar.is-active {
+            display: flex;
+        }
+        .batch-selection-info {
+            font-weight: 500;
+            color: #0d6efd;
+            margin-right: 4px;
+        }
+        .batch-action-toolbar .btn {
+            margin-right: 0;
+        }
+        .batch-action-toolbar + .batch-action-toolbar {
+            margin-top: 8px;
+        }
     </style>
 </head>
 <body class="file-management-page">
@@ -165,7 +191,7 @@
                 </div>
             </div>
 
-        <!-- 批量删除信息提示 -->
+        <!-- 批量选择信息提示：选择文件后显示 -->
         <div id="batch-delete-info" class="batch-delete-info">
             <div class="d-flex justify-content-between align-items-center">
                 <div>
@@ -185,32 +211,43 @@
                 <i class="fa fa-upload me-1"></i> 上传文件
             </button>
             {% endif %}
-            <!-- 批量删除相关按钮：默认隐藏，前端根据权限加载后决定是否显示 -->
-            <button id="batchDeleteBtn" class="btn btn-outline-danger btn-sm" data-mode="enter" style="display:none;">
-                <i class="fa fa-trash me-1"></i>批量删除
+            <!-- 全选入口：页面默认仅显示此按钮，不处于批量选择状态 -->
+            <button id="selectAllBtn" class="btn btn-outline-primary btn-sm">
+                <i class="fa fa-check-square me-1"></i><span id="selectAllBtnText">全选</span>
             </button>
-            <button id="batchDeleteByFilenameBtn" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#batchDeleteByFilenameModal" style="display:none;">
+
+            <!-- 批量操作按钮：有选中文件后才显示 -->
+            <div id="batch-action-toolbar" class="batch-action-toolbar">
+                <span class="batch-selection-info">
+                    <i class="fa fa-info-circle me-1"></i>
+                    已选择 <span id="toolbar-selected-count">0</span> 个文件
+                </span>
+                <button id="batchDeleteBtn" class="btn btn-outline-danger btn-sm" data-mode="execute" disabled>
+                    <i class="fa fa-trash me-1"></i>批量删除
+                </button>
+                {% if session.get('is_admin') or permissions.get('can_file_management_freeze') %}
+                <button id="batchFreezeBtn" class="btn btn-outline-warning btn-sm">
+                    <i class="fa fa-lock me-1"></i>批量冻结
+                </button>
+                <button id="batchThawBtn" class="btn btn-outline-success btn-sm">
+                    <i class="fa fa-unlock me-1"></i>批量解冻
+                </button>
+                {% endif %}
+                <button id="cancelBatchDeleteBtn" class="btn btn-outline-secondary btn-sm">
+                    <i class="fa fa-times me-1"></i>取消选择
+                </button>
+            </div>
+            {% if session.get('is_admin') or permissions.get('can_file_management_delete') %}
+            <button id="batchDeleteByFilenameBtn" class="btn btn-outline-danger btn-sm" data-bs-toggle="modal" data-bs-target="#batchDeleteByFilenameModal">
                 <i class="fa fa-trash-o me-1"></i>按文件名批量删除
             </button>
-            <!-- 批量冻结/解冻按钮 -->
+            {% endif %}
+            <!-- 冻结历史旧版本按钮：与选择状态无关，保持常规显示 -->
             {% if session.get('is_admin') or permissions.get('can_file_management_freeze') %}
-            <button id="batchFreezeBtn" class="btn btn-outline-warning btn-sm" style="display:inline-block;">
-                <i class="fa fa-lock me-1"></i>批量冻结
-            </button>
-            <button id="batchThawBtn" class="btn btn-outline-success btn-sm" style="display:inline-block;">
-                <i class="fa fa-unlock me-1"></i>批量解冻
-            </button>
-            <!-- 冻结历史旧版本按钮 -->
-            <button id="freezeOldVersionsBtn" class="btn btn-sm btn-outline-danger" style="display:inline-block;">
+            <button id="freezeOldVersionsBtn" class="btn btn-sm btn-outline-danger">
                 <i class="fa fa-archive me-1"></i>冻结旧版本
             </button>
             {% endif %}
-            <button id="selectAllBtn" class="btn btn-outline-primary btn-sm" style="display: none;">
-                <i class="fa fa-check-square me-1"></i><span id="selectAllBtnText">全选</span>
-            </button>
-            <button id="cancelBatchDeleteBtn" class="btn btn-outline-secondary btn-sm" style="display: none;">
-                <i class="fa fa-times me-1"></i>取消
-            </button>
             {% if session.get('is_admin') or permissions.get('can_file_management_export_file_list') %}
             <button id="download-file-list" class="btn btn-success">
                 <i class="fa fa-list me-1"></i> 下载文件清单明细
@@ -822,6 +859,26 @@ file3.xlsx"></textarea>
                             <li>自动冻结同组中<strong>EO版本较旧</strong>的文件</li>
                             <li>冻结后旧版本文件将不会在活跃文件列表中显示</li>
                         </ul>
+                    </div>
+                    <div class="alert alert-info d-flex flex-wrap align-items-center gap-3" id="auto-freeze-settings">
+                        <div class="form-check mb-0">
+                            <input class="form-check-input" type="checkbox" id="auto-freeze-enabled">
+                            <label class="form-check-label" for="auto-freeze-enabled">
+                                <strong>启用自动冻结</strong>
+                            </label>
+                        </div>
+                        <div class="d-flex align-items-center gap-2">
+                            <label for="auto-freeze-interval" class="mb-0">每</label>
+                            <input type="number" id="auto-freeze-interval" class="form-control form-control-sm" style="width: 90px;" min="1" max="3650" value="30">
+                            <span>天自动运行一次</span>
+                        </div>
+                        <button type="button" id="save-auto-freeze-config" class="btn btn-sm btn-outline-primary">
+                            <i class="fa fa-save me-1"></i>保存设置
+                        </button>
+                        <button type="button" id="run-auto-freeze-now" class="btn btn-sm btn-outline-warning">
+                            <i class="fa fa-play me-1"></i>立即执行
+                        </button>
+                        <div id="auto-freeze-next-run" class="small text-muted w-100"></div>
                     </div>
                     <div id="freeze-old-versions-preview" class="mb-3">
                         <div class="text-center text-muted">

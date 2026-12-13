@@ -378,28 +378,15 @@
                 // 重新绑定事件
                 bindTableEvents();
 
-                // 如果当前处于批量删除模式，恢复复选框列和相关UI，防止分页/每页切换后复选框消失
+                // 如果当前处于批量选择状态，恢复复选框列、全选状态与工具条
                 if (window.isBatchDeleteMode) {
-                    // 显示复选框列
                     document.querySelectorAll('.checkbox-column').forEach(col => {
                         col.style.display = 'table-cell';
                     });
-                    // 显示顶部操作按钮
-                    const selectAllBtn = document.getElementById('selectAllBtn');
-                    if (selectAllBtn) selectAllBtn.style.display = 'inline-block';
-                    const cancelBtn = document.getElementById('cancelBatchDeleteBtn');
-                    if (cancelBtn) cancelBtn.style.display = 'inline-block';
-                    // 调整批量删除按钮为执行模式
-                    const batchDeleteBtn = document.getElementById('batchDeleteBtn');
-                    if (batchDeleteBtn) {
-                        batchDeleteBtn.innerHTML = '<i class="fa fa-trash me-1"></i>执行删除';
-                        batchDeleteBtn.className = 'btn btn-danger btn-sm';
-                        batchDeleteBtn.setAttribute('data-mode', 'execute');
-                    }
-                    // 同步全选复选框与计数
                     updateSelectAllCheckbox && updateSelectAllCheckbox();
                     updateSelectedCount && updateSelectedCount();
                     updateBatchDeleteButton && updateBatchDeleteButton();
+                    updateBatchToolbar && updateBatchToolbar();
                 }
             })
             .catch(error => {
@@ -544,20 +531,20 @@
                 console.error('批量删除按钮未找到');
             }
 
-            // 全选按钮事件
+            // 全选按钮事件：作为唯一入口，点击后进入选择状态并选中所有文件
             const selectAllBtn = document.getElementById('selectAllBtn');
             if (selectAllBtn) {
                 selectAllBtn.addEventListener('click', function() {
-                    // 检查当前是否有全局选择状态
-                    const hasGlobalSelection = window.globalSelectionIds && 
-                                             Array.isArray(window.globalSelectionIds) && 
+                    const hasGlobalSelection = window.globalSelectionIds &&
+                                             Array.isArray(window.globalSelectionIds) &&
                                              window.globalSelectionIds.length > 0;
-                    
+
                     if (hasGlobalSelection) {
-                        // 如果已经有全局选择，则取消选择
-                        clearAllSelection();
+                        // 已全选时点击则取消全选并退出选择状态
+                        exitBatchDeleteMode();
                     } else {
-                        // 如果没有全局选择，则选择所有数据
+                        // 首次点击显示复选框并加载所有文件ID，完成全局全选
+                        enterBatchDeleteMode();
                         selectAllData();
                     }
                 });
@@ -606,6 +593,7 @@
                     updateSelectedCount();
                     updateBatchDeleteButton();
                     updateSelectAllCheckbox();
+                    updateBatchToolbar();
                 }
             });
 
@@ -919,6 +907,7 @@ document.getElementById('confirm-download').addEventListener('click', async func
                 } else {
                     batchDeleteInfo.style.display = 'none';
                 }
+                updateBatchToolbar();
             }
 
             // 全选复选框事件
@@ -942,15 +931,17 @@ document.getElementById('confirm-download').addEventListener('click', async func
                 updateSelectionState();
                 updateSelectedCount();
                 updateBatchDeleteButton();
+                updateBatchToolbar();
             });
 
             // 取消批量选择
-            cancelBatchBtn.addEventListener('click', function() {
+            if (cancelBatchBtn) cancelBatchBtn.addEventListener('click', function() {
                 document.querySelectorAll('.file-checkbox').forEach(checkbox => {
                     checkbox.checked = false;
                     checkbox.closest('tr').classList.remove('selected-row');
                 });
-                updateSelectionState();
+                clearAllSelection();
+                exitBatchDeleteMode();
             });
 
             // 注意：批量删除按钮的主要事件监听器已在上面定义，这里不需要重复定义
@@ -1178,37 +1169,28 @@ document.getElementById('confirm-download').addEventListener('click', async func
                     const hasBatchDeletePermission = isAdmin || permissions.includes('can_batch_delete');
                     const hasDeletePermission = isAdmin || permissions.includes('can_file_management_delete');
 
-                    // 显示/隐藏批量删除按钮
+                    // 显示/隐藏批量操作按钮（由工具条控制整体显隐，按钮自身控制权限）
                     if (batchDeleteBtn) {
                         batchDeleteBtn.style.display = hasBatchDeletePermission ? 'inline-block' : 'none';
                     }
+                    const batchFreezeBtn = document.getElementById('batchFreezeBtn');
+                    const batchThawBtn = document.getElementById('batchThawBtn');
+                    const hasFreezePermission = isAdmin || permissions.includes('can_file_management_freeze');
+                    if (batchFreezeBtn) batchFreezeBtn.style.display = hasFreezePermission ? 'inline-block' : 'none';
+                    if (batchThawBtn) batchThawBtn.style.display = hasFreezePermission ? 'inline-block' : 'none';
                     // 显示/隐藏按文件名批量删除按钮
                     const batchDeleteByFilenameBtn = document.getElementById('batchDeleteByFilenameBtn');
                     if (batchDeleteByFilenameBtn) {
-                        batchDeleteByFilenameBtn.style.display = hasBatchDeletePermission ? 'inline-block' : 'none';
+                        batchDeleteByFilenameBtn.style.display = (hasBatchDeletePermission || hasDeletePermission) ? 'inline-block' : 'none';
                     }
                     // 显示/隐藏全选按钮
                     const selectAllBtn = document.getElementById('selectAllBtn');
                     if (selectAllBtn) {
                         selectAllBtn.style.display = hasBatchDeletePermission ? 'inline-block' : 'none';
                     }
-                    // 显示/隐藏取消批量删除按钮
-                    const cancelBatchDeleteBtn = document.getElementById('cancelBatchDeleteBtn');
-                    if (cancelBatchDeleteBtn) {
-                        cancelBatchDeleteBtn.style.display = hasBatchDeletePermission ? 'inline-block' : 'none';
-                    }
+                    // 取消按钮、批量删除/冻结/解冻按钮均由批量操作工具条统一控制显隐
                     
-                    // 批量冻结/解冻按钮在进入批量选择模式时显示
-                    const hasFreezePermission = isAdmin || permissions.includes('can_file_management_freeze');
-                    const batchFreezeBtn = document.getElementById('batchFreezeBtn');
-                    const batchThawBtn = document.getElementById('batchThawBtn');
-                    // 始终显示（有权限时）
-                    if (batchFreezeBtn && hasFreezePermission) {
-                        batchFreezeBtn.style.display = 'inline-block';
-                    }
-                    if (batchThawBtn && hasFreezePermission) {
-                        batchThawBtn.style.display = 'inline-block';
-                    }
+                    // 批量冻结/解冻权限仅用于单个文件按钮
                     
                     // 显示/隐藏单个删除按钮（如果有删除权限）
                     document.querySelectorAll('.delete-btn').forEach(btn => {
@@ -1235,8 +1217,6 @@ document.getElementById('confirm-download').addEventListener('click', async func
                         if (batchDeleteByFilenameBtn) batchDeleteByFilenameBtn.style.display = 'inline-block';
                         const selectAllBtn = document.getElementById('selectAllBtn');
                         if (selectAllBtn) selectAllBtn.style.display = 'inline-block';
-                        const cancelBatchDeleteBtn = document.getElementById('cancelBatchDeleteBtn');
-                        if (cancelBatchDeleteBtn) cancelBatchDeleteBtn.style.display = 'inline-block';
                     }
                 });
             
@@ -1377,6 +1357,23 @@ document.getElementById('confirm-download').addEventListener('click', async func
             }
         });
 
+        // 批量操作按钮组 DOM 引用（脚本在 body 末尾加载，此时 DOM 已就绪）
+        const batchToolbar = document.getElementById('batch-action-toolbar');
+        const toolbarSelectedCount = document.getElementById('toolbar-selected-count');
+
+        // 更新批量操作工具条状态
+        function updateBatchToolbar() {
+            if (!batchToolbar) return;
+
+            // 有选中文件即展示批量操作按钮，包括点击“全选”入口触发的全局选择
+            const selectedCount = window.globalSelectionIds && window.globalSelectionIds.length > 0
+                ? window.globalSelectionIds.length
+                : document.querySelectorAll('.file-checkbox:checked').length;
+
+            batchToolbar.classList.toggle('is-active', selectedCount > 0);
+            if (toolbarSelectedCount) toolbarSelectedCount.textContent = selectedCount;
+        }
+
         // 进入批量删除模式
         function enterBatchDeleteMode() {
             console.log('进入批量删除模式');
@@ -1388,38 +1385,26 @@ document.getElementById('confirm-download').addEventListener('click', async func
                 col.style.display = 'table-cell';
             });
             
-            // 显示全选按钮和取消按钮
-            const selectAllBtn = document.getElementById('selectAllBtn');
+            // 批量操作按钮在选中文件后再显示，此处仅显示取消按钮供退出
             const cancelBtn = document.getElementById('cancelBatchDeleteBtn');
-            console.log('全选按钮:', selectAllBtn);
             console.log('取消按钮:', cancelBtn);
-            
-            if (selectAllBtn) selectAllBtn.style.display = 'inline-block';
             if (cancelBtn) cancelBtn.style.display = 'inline-block';
             
             // 更新批量删除按钮
             const batchDeleteBtn = document.getElementById('batchDeleteBtn');
             console.log('批量删除按钮:', batchDeleteBtn);
             if (batchDeleteBtn) {
-                batchDeleteBtn.innerHTML = '<i class="fa fa-trash me-1"></i>执行删除';
-                batchDeleteBtn.className = 'btn btn-danger btn-sm';
+                batchDeleteBtn.innerHTML = '<i class="fa fa-trash me-1"></i>批量删除';
+                batchDeleteBtn.className = 'btn btn-outline-danger btn-sm';
                 batchDeleteBtn.setAttribute('data-mode', 'execute');
                 batchDeleteBtn.disabled = true; // 初始状态禁用
-            }
-            
-            // 批量冻结/解冻按钮始终显示，无需处理
-            
-            // 显示批量删除信息
-            const batchDeleteInfo = document.getElementById('batch-delete-info');
-            console.log('批量删除信息元素:', batchDeleteInfo);
-            if (batchDeleteInfo) {
-                batchDeleteInfo.style.display = 'block';
             }
             
             window.isBatchDeleteMode = true;
             
             // 初始化全选按钮文本
             updateSelectAllButtonText();
+            updateBatchToolbar();
             
             console.log('批量删除模式已激活');
         }
@@ -1432,8 +1417,7 @@ document.getElementById('confirm-download').addEventListener('click', async func
                 col.style.display = 'none';
             });
             
-            // 隐藏全选按钮和取消按钮
-            document.getElementById('selectAllBtn').style.display = 'none';
+            // 隐藏取消按钮
             document.getElementById('cancelBatchDeleteBtn').style.display = 'none';
             
             // 恢复批量删除按钮
@@ -1443,14 +1427,13 @@ document.getElementById('confirm-download').addEventListener('click', async func
             batchDeleteBtn.setAttribute('data-mode', 'enter');
             batchDeleteBtn.disabled = false; // 重新启用按钮
             
-            // 批量冻结/解冻按钮始终显示，无需处理
-            
             // 隐藏批量删除信息
             document.getElementById('batch-delete-info').style.display = 'none';
             
             // 清除所有选择状态（包括全局选择）
             clearAllSelection();
             window.isBatchDeleteMode = false;
+            updateBatchToolbar();
         }
 
         // 重置复选框选择状态
@@ -1494,9 +1477,8 @@ document.getElementById('confirm-download').addEventListener('click', async func
                 // 更新状态
                 updateSelectedCount();
                 updateBatchDeleteButton();
-                
-                // 更新全选按钮文本
                 updateSelectAllButtonText();
+                updateBatchToolbar();
                 
                 // 显示选择提示
                 showSelectionInfo(allIds.length);
@@ -1551,6 +1533,7 @@ document.getElementById('confirm-download').addEventListener('click', async func
             // 更新状态
             updateSelectedCount();
             updateBatchDeleteButton();
+            updateBatchToolbar();
             
             // 更新全选按钮文本
             updateSelectAllButtonText();
@@ -1570,6 +1553,7 @@ document.getElementById('confirm-download').addEventListener('click', async func
             // 更新状态
             updateSelectedCount();
             updateBatchDeleteButton();
+            updateBatchToolbar();
         }
 
         // 获取所有页面的文件信息
@@ -2256,10 +2240,98 @@ document.getElementById('confirm-download').addEventListener('click', async func
         const freezeOldVersionsPreview = document.getElementById('freeze-old-versions-preview');
         const freezeOldVersionsStatus = document.getElementById('freeze-old-versions-status');
         const confirmFreezeOldVersionsBtn = document.getElementById('confirm-freeze-old-versions');
+        const autoFreezeEnabled = document.getElementById('auto-freeze-enabled');
+        const autoFreezeInterval = document.getElementById('auto-freeze-interval');
+        const saveAutoFreezeConfigBtn = document.getElementById('save-auto-freeze-config');
+        const runAutoFreezeNowBtn = document.getElementById('run-auto-freeze-now');
+        const autoFreezeNextRun = document.getElementById('auto-freeze-next-run');
+
+        function renderAutoFreezeConfig(config) {
+            if (!config) return;
+            if (autoFreezeEnabled) autoFreezeEnabled.checked = !!config.enabled;
+            if (autoFreezeInterval) autoFreezeInterval.value = config.interval_days || 30;
+            if (autoFreezeNextRun) {
+                autoFreezeNextRun.textContent = config.enabled
+                    ? `下次运行：${config.next_run || '计算中'}；上次运行：${config.last_run || '尚未运行'}`
+                    : '自动冻结未启用，当前仅支持手动冻结';
+            }
+        }
+
+        function loadAutoFreezeConfig() {
+            return fetch('/api/files/auto_freeze_config', {
+                method: 'GET',
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin'
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) renderAutoFreezeConfig(data.config);
+                return data;
+            })
+            .catch(() => null);
+        }
+
+        function postAutoFreezeConfig(payload) {
+            return fetch('/api/files/auto_freeze_config', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-CSRFToken': window.FM_CSRF
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify(payload)
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) renderAutoFreezeConfig(data.config);
+                return data;
+            });
+        }
+
+        if (saveAutoFreezeConfigBtn) {
+            saveAutoFreezeConfigBtn.addEventListener('click', function() {
+                if (!autoFreezeInterval) return;
+                const interval = parseInt(autoFreezeInterval.value, 10);
+                if (!Number.isInteger(interval) || interval < 1) {
+                    showMessage('自动冻结周期必须大于等于 1 天', 'danger');
+                    return;
+                }
+                postAutoFreezeConfig({
+                    enabled: !!autoFreezeEnabled.checked,
+                    interval_days: interval
+                }).then(data => {
+                    if (data.success) {
+                        showMessage('自动冻结设置已保存', 'success');
+                    } else {
+                        showMessage(data.error || '保存设置失败', 'danger');
+                    }
+                }).catch(error => showMessage('保存设置失败: ' + error.message, 'danger'));
+            });
+        }
+
+        if (runAutoFreezeNowBtn) {
+            runAutoFreezeNowBtn.addEventListener('click', function() {
+                runAutoFreezeNowBtn.disabled = true;
+                runAutoFreezeNowBtn.innerHTML = '<i class="fa fa-spinner fa-spin me-1"></i> 执行中...';
+                postAutoFreezeConfig({ run_now: true }).then(data => {
+                    if (data.success) {
+                        showMessage(`自动冻结完成，共冻结 ${data.frozen_count || 0} 个文件`, 'success');
+                    } else {
+                        showMessage(data.error || '自动冻结执行失败', 'danger');
+                    }
+                }).catch(error => showMessage('自动冻结执行失败: ' + error.message, 'danger'))
+                  .finally(() => {
+                    runAutoFreezeNowBtn.disabled = false;
+                    runAutoFreezeNowBtn.innerHTML = '<i class="fa fa-play me-1"></i>立即执行';
+                  });
+            });
+        }
 
         if (freezeOldVersionsBtn && freezeOldVersionsModal) {
             // 打开模态框时加载预览
             freezeOldVersionsBtn.addEventListener('click', function() {
+                loadAutoFreezeConfig();
                 // 重置状态
                 freezeOldVersionsStatus.style.display = 'none';
                 freezeOldVersionsPreview.innerHTML = `

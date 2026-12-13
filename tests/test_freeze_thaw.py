@@ -762,6 +762,116 @@ class FullCycleTest(FreezeThawTestBase):
             self.assertFalse(self._get_file(fid).is_frozen)
 
 
+class AutoFreezeTest(FreezeThawTestBase):
+    """自动冻结功能测试"""
+
+    def setUp(self):
+        super().setUp()
+        # 自动冻结配置持久化在 instance/，测试时隔离到临时文件避免串扰
+        import auto_freeze_service
+        self._orig_config_file = auto_freeze_service.CONFIG_FILE
+        self._orig_history_file = auto_freeze_service.HISTORY_FILE
+        tmp_dir = os.path.join(PROJECT_ROOT, 'instance', 'test_auto_freeze')
+        os.makedirs(tmp_dir, exist_ok=True)
+        auto_freeze_service.CONFIG_FILE = os.path.join(tmp_dir, f'config_{id(self)}.json')
+        auto_freeze_service.HISTORY_FILE = os.path.join(tmp_dir, f'history_{id(self)}.json')
+
+    def tearDown(self):
+        import auto_freeze_service
+        for path in (auto_freeze_service.CONFIG_FILE, auto_freeze_service.HISTORY_FILE):
+            if os.path.exists(path):
+                os.remove(path)
+        auto_freeze_service.CONFIG_FILE = self._orig_config_file
+        auto_freeze_service.HISTORY_FILE = self._orig_history_file
+        super().tearDown()
+
+    def _seed_version_files(self):
+        with self.app.app_context():
+            FileInfo.query.filter(FileInfo.filename.like('auto_freeze_%')).delete(
+                synchronize_session=False
+            )
+            for filename, eo in [
+                ('auto_freeze_old.xlsx', 'a1'),
+                ('auto_freeze_mid.xlsx', 'a2'),
+                ('auto_freeze_latest.xlsx', 'b1'),
+            ]:
+                db.session.add(FileInfo(
+                    filename=filename,
+                    file_type='SubList',
+                    eo=eo,
+                    first_subpno='AUTO-001',
+                    is_frozen=False,
+                ))
+            # 隔离已有数据：将非本用例文件按 ID 设为唯一品番，避免参与 EO 比较
+            for baseline in FileInfo.query.filter(
+                ~FileInfo.filename.like('auto_freeze_%')
+            ).all():
+                baseline.first_subpno = f'BASE-{baseline.id}'
+            db.session.commit()
+
+    def _login_as_admin_for_freeze(self):
+        self._seed_version_files()
+        self._login_as('admin')
+
+    def test_H1_auto_freeze_config_defaults(self):
+        """H1: 自动冻结配置默认关闭且周期 30 天"""
+        self._login_as('admin')
+        resp = self.client.get('/api/files/auto_freeze_config')
+        data = resp.get_json()
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(data['success'])
+        self.assertFalse(data['config']['enabled'])
+        self.assertEqual(data['config']['interval_days'], 30)
+
+    def test_H2_auto_freeze_config_update(self):
+        """H2: 管理员可开启自动冻结并修改周期"""
+        self._login_as('admin')
+        resp = self.client.post('/api/files/auto_freeze_config', json={
+            'enabled': True,
+            'interval_days': 15,
+        })
+        data = resp.get_json()
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(data['success'])
+        self.assertTrue(data['config']['enabled'])
+        self.assertEqual(data['config']['interval_days'], 15)
+
+    def test_H3_run_auto_freeze_now(self):
+        """H3: 立即执行自动冻结，仅冻结同品番旧 EO 版本"""
+        self._login_as_admin_for_freeze()
+        resp = self.client.post('/api/files/auto_freeze_config', json={'run_now': True})
+        data = resp.get_json()
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(data['success'])
+        self.assertEqual(data['frozen_count'], 2)
+
+        with self.app.app_context():
+            old_file = FileInfo.query.filter_by(filename='auto_freeze_old.xlsx').first()
+            latest_file = FileInfo.query.filter_by(filename='auto_freeze_latest.xlsx').first()
+            self.assertTrue(old_file.is_frozen)
+            self.assertIn('自动冻结', old_file.frozen_reason)
+            self.assertFalse(latest_file.is_frozen)
+
+    def test_H4_non_admin_forbidden(self):
+        """H4: 非管理员无权修改自动冻结配置"""
+        self._login_as('no_freeze_user')
+        resp = self.client.post('/api/files/auto_freeze_config', json={'enabled': True})
+        self.assertEqual(resp.status_code, 403)
+
+    def test_H5_unparsable_eo_not_frozen(self):
+        """H5: 无法确定大小的 EO 版本不被误冻结"""
+        self._login_as_admin_for_freeze()
+        with self.app.app_context():
+            baseline = FileInfo.query.filter_by(filename='auto_freeze_latest.xlsx').first()
+            baseline.eo = 'special_eo'
+            db.session.commit()
+        resp = self.client.post('/api/files/auto_freeze_config', json={'run_now': True})
+        data = resp.get_json()
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(data['success'])
+        self.assertEqual(data['frozen_count'], 0)
+
+
 # ============================================================
 # 测试运行主程序
 # ============================================================
@@ -783,6 +893,7 @@ def run_tests_with_report():
         FileListAndDetailTest,
         FileManagementPageTest,
         FullCycleTest,
+        AutoFreezeTest,
     ]
 
     for cls in test_classes:

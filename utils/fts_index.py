@@ -214,7 +214,7 @@ def create_fts_triggers(con, cfg):
     con.execute(f'''
         CREATE TRIGGER fts_{main}_delete AFTER DELETE ON "{main}"
         BEGIN
-            INSERT INTO "{fts}"("{fts}", rowid) VALUES ('delete', OLD.id);
+            DELETE FROM "{fts}" WHERE rowid = OLD.id;
         END
     ''')
     # UPDATE：仅当被索引字段、deleted、is_frozen 变化时触发
@@ -222,7 +222,7 @@ def create_fts_triggers(con, cfg):
     con.execute(f'''
         CREATE TRIGGER fts_{main}_update AFTER UPDATE OF {update_cols_sql} ON "{main}"
         BEGIN
-            INSERT INTO "{fts}"("{fts}", rowid) VALUES ('delete', OLD.id);
+            DELETE FROM "{fts}" WHERE rowid = OLD.id;
             INSERT INTO "{fts}"(rowid, {col_list_sql})
             SELECT NEW.id, {val_expr}
             WHERE (NEW.deleted = 0 AND NEW.is_frozen = 0);
@@ -249,6 +249,45 @@ def _connect(db_path):
     except Exception as exc:
         logger.debug('FTS 建库 PRAGMA 设置失败(非致命): %s', exc)
     return con
+
+
+def upgrade_fts_triggers(db_path):
+    """把旧版 FTS 触发器升级为容错版本。
+
+    旧版 delete/update 触发器使用 ``INSERT INTO fts(fts,rowid) VALUES('delete', id)``，
+    当 FTS 索引中缺少该 rowid（历史库常见）时会抛 ``SQL logic error``，导致业务 UPDATE
+    整体回滚（冻结/解冻失败即由此引起）。新版改用 ``DELETE FROM fts WHERE rowid=id``，
+    对缺失 rowid 是安全的空操作。本函数幂等：通过检测触发器定义是否含旧写法决定是否重建。
+    """
+    if not is_fts5_supported():
+        return {}
+    con = _connect(db_path)
+    results = {}
+    try:
+        for cfg in FTS_TABLE_CONFIGS:
+            main = cfg['main']
+            rows = con.execute(
+                "SELECT name, sql FROM sqlite_master "
+                "WHERE type='trigger' AND tbl_name=?", (main,)
+            ).fetchall()
+            def _is_old(sql):
+                return bool(sql) and "VALUES('delete'" in sql.replace(' ', '').replace('"', "'")
+
+            old_style = any(_is_old(sql) for _, sql in rows)
+            names = {name for name, _ in rows}
+            expected = {f'fts_{main}_insert', f'fts_{main}_delete', f'fts_{main}_update'}
+            if not old_style and expected.issubset(names):
+                results[main] = 'ok'
+                continue
+            # 删除全部关联触发器后用当前定义重建（DDL 为自动提交，无需显式 commit）
+            for name in names & expected:
+                con.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+            create_fts_triggers(con, cfg)
+            results[main] = 'upgraded'
+            logger.info('[FTS] %s 触发器已升级为容错版本', main)
+        return results
+    finally:
+        con.close()
 
 
 def ensure_fts5_indexes(db_path, chunk=5000, rebuild=False, only=None):

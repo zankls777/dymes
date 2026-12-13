@@ -427,10 +427,15 @@ def create_app():
                     # 可用环境变量 BOM3_SKIP_FTS_AUTOBUILD=1 关闭（如需完全手动控制）。
                     if not os.environ.get('BOM3_SKIP_FTS_AUTOBUILD'):
                         try:
-                            from utils.fts_index import ensure_fts5_indexes, resolve_db_path
+                            from utils.fts_index import ensure_fts5_indexes, resolve_db_path, upgrade_fts_triggers
                             _t.sleep(30)  # 避让启动期与首批请求的 IO/写锁
                             _db = resolve_db_path(app.config.get('SQLALCHEMY_DATABASE_URI'))
                             if _db and os.path.exists(_db):
+                                # 先升级旧版 FTS 触发器（容错 delete），修复冻结/解冻报错
+                                try:
+                                    upgrade_fts_triggers(_db)
+                                except Exception as trg_err:
+                                    app.logger.warning(f'FTS 触发器升级失败(非致命): {trg_err}')
                                 app.logger.info('[FTS] 启动后台补建：检查 FTS5 索引...')
                                 ensure_fts5_indexes(_db)
                         except Exception as fts_err:
@@ -1056,5 +1061,14 @@ def create_app():
             create_app._auto_backup_started = True
     except Exception as e:
         app.logger.warning(f"自动备份调度线程启动失败: {e}")
+
+    # 启动旧版本自动冻结调度线程（daemon，默认每 30 天执行一次）
+    try:
+        from auto_freeze_service import start_scheduler as start_auto_freeze_scheduler
+        if not getattr(create_app, '_auto_freeze_started', False):
+            start_auto_freeze_scheduler(app)
+            create_app._auto_freeze_started = True
+    except Exception as e:
+        app.logger.warning(f"自动冻结调度线程启动失败: {e}")
 
     return app

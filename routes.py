@@ -862,8 +862,6 @@ def sync_freeze_status_to_data(filename, is_frozen, user_id=None, reason=None):
     result = {'sublist_count': 0, 'usagelist_count': 0}
 
     try:
-        # 批量 UPDATE：单条 SQL 完成冻结状态同步（利用 idx_sub_list_source_file_status 索引）
-        # 从数千次 ORM UPDATE 降为 1 条 SQL，毫秒级完成
         sublist_count = db.session.query(SubList).filter(
             SubList.source_file == filename,
             SubList.is_frozen != is_frozen
@@ -905,8 +903,7 @@ def sync_freeze_status_to_data_batch(filenames, is_frozen, user_id=None):
     if not names:
         return result
     try:
-        # 分批 IN 规避 SQLite 变量上限（默认 999），确保大文件集也能安全执行
-        chunk = 500
+        chunk = 100
         for i in range(0, len(names), chunk):
             part = names[i:i + chunk]
             result['sublist_count'] += db.session.query(SubList).filter(
@@ -1362,6 +1359,45 @@ def api_batch_thaw_files():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@main_bp.route('/api/files/auto_freeze_config', methods=['GET', 'POST'])
+@login_required
+@csrf_exempt_route
+def api_auto_freeze_config():
+    """读取或更新旧版本自动冻结配置（管理员/冻结权限）。"""
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': '未登录'}), 401
+
+    user = db.session.get(UserInfo, session['user_id'])
+    if not user or not user.is_admin:
+        permission = get_effective_permission_view(session['user_id'])
+        if not permission or not permission.can_file_management_freeze:
+            return jsonify({'success': False, 'error': '您没有操作权限'}), 403
+
+    from auto_freeze_service import get_next_run_info, save_config, run_auto_freeze_once
+
+    if request.method == 'POST':
+        payload = request.get_json(silent=True) or {}
+        updates = {}
+        if 'enabled' in payload:
+            updates['enabled'] = bool(payload['enabled'])
+        if 'interval_days' in payload:
+            try:
+                updates['interval_days'] = max(1, min(3650, int(payload['interval_days'])))
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'error': 'interval_days 必须为整数'}), 400
+        if payload.get('run_now'):
+            record = run_auto_freeze_once()
+            return jsonify({
+                'success': record['status'] == 'success',
+                'error': record.get('error'),
+                'frozen_count': record.get('frozen_count', 0),
+                'config': get_next_run_info(),
+            })
+        save_config(updates)
+
+    return jsonify({'success': True, 'config': get_next_run_info()})
+
+
 @main_bp.route('/api/files/freeze_old_versions', methods=['POST'])
 @login_required
 @csrf_exempt_route
@@ -1378,100 +1414,16 @@ def api_freeze_old_versions():
             return jsonify({'success': False, 'error': '您没有冻结文件的权限'}), 403
 
     try:
-        from models.file_info import FileInfo
-        from utils.eo_utils import parse_eo, compare_eo
-        from datetime import datetime
-        from collections import defaultdict
+        from auto_freeze_service import freeze_old_versions
 
-        # 获取所有活跃的、有品番和EO的文件
-        active_files = FileInfo.query.filter(
-            FileInfo.is_frozen == False,
-            FileInfo.first_subpno.isnot(None),
-            FileInfo.first_subpno != '',
-            FileInfo.eo.isnot(None),
-            FileInfo.eo != ''
-        ).all()
-
-        if not active_files:
-            return jsonify({'success': True, 'message': '没有需要冻结的旧版本文件', 'frozen_count': 0})
-
-        # 按品番分组
-        subpno_groups = defaultdict(list)
-        for file in active_files:
-            subpno_groups[file.first_subpno].append(file)
-
-        frozen_count = 0
-        skipped_count = 0
-        groups_processed = 0
-        details = []
-        to_sync_filenames = []  # M-2：收集待同步文件，循环结束后统一批量 UPDATE
-
-        for subpno, files in subpno_groups.items():
-            # 如果只有一个文件，不需要冻结
-            if len(files) <= 1:
-                skipped_count += len(files)
-                continue
-
-            # 找出EO版本最新的文件
-            # 先按EO版本排序（从旧到新）
-            def get_eo_sort_key(file):
-                parsed = parse_eo(file.eo)
-                if parsed is None:
-                    return (999, 999)  # 无法解析的排到最后
-                return parsed
-
-            sorted_files = sorted(files, key=get_eo_sort_key)
-
-            # 最新的文件是最后一个
-            latest_file = sorted_files[-1]
-            older_files = sorted_files[:-1]
-
-            # 只冻结那些EO版本严格较旧的文件
-            for old_file in older_files:
-                # 再次确认旧文件的EO确实比最新文件旧
-                cmp_result = compare_eo(latest_file.eo, old_file.eo)
-                if cmp_result and cmp_result > 0:  # latest > old
-                    old_file.is_frozen = True
-                    old_file.frozen_at = datetime.utcnow()
-                    old_file.frozen_by = user_id
-                    old_file.frozen_reason = f'EO版本 {latest_file.eo} 为当前最新版本，此版本({old_file.eo})自动冻结'
-                    frozen_count += 1
-                    # M-2：仅收集文件名，循环结束后统一批量同步冻结状态（避免 N 次 UPDATE）
-                    to_sync_filenames.append(old_file.filename)
-                    details.append({
-                        'file': old_file.filename,
-                        'eo': old_file.eo,
-                        'latest_eo': latest_file.eo,
-                        'subpno': subpno
-                    })
-
-            groups_processed += 1
-
-        if frozen_count > 0:
-            # M-2：全部文件收集完毕后，一次性批量同步冻结关联数据（单条 IN 批量 UPDATE）
-            sync_freeze_status_to_data_batch(to_sync_filenames, True, user_id)
-            db.session.commit()
-            # 旧版本冻结后立即失效列表/计数缓存
-            query_cache_manager.invalidate_list_cache()
-            current_app.logger.info(
-                f'批量冻结旧版本: 冻结了 {frozen_count} 个文件，'
-                f'涉及 {groups_processed} 个品番组，关联数据库数据已同步冻结'
-            )
-            try:
-                from utils.operation_logger import log_action
-                from models.operation_log import OperationType, TargetType
-                log_action(OperationType.FREEZE_OLD_VERSIONS,
-                           f"批量冻结历史旧版本文件 {frozen_count} 个（涉及 {groups_processed} 个品番组）",
-                           TargetType.FILE, None, f"{frozen_count}个旧版本文件")
-            except Exception as _le:
-                current_app.logger.warning(f"记录冻结旧版本日志失败: {_le}")
+        result = freeze_old_versions(frozen_by=user_id, auto=False)
 
         return jsonify({
             'success': True,
-            'frozen_count': frozen_count,
-            'groups_processed': groups_processed,
-            'skipped_count': skipped_count,
-            'details': details[:20]  # 只返回前20个详情
+            'frozen_count': result['frozen_count'],
+            'groups_processed': result['groups_processed'],
+            'skipped_count': result['skipped_count'],
+            'details': result['details']
         })
     except Exception as e:
         db.session.rollback()
@@ -1494,52 +1446,35 @@ def api_freeze_old_versions_preview():
             return jsonify({'success': False, 'error': '您没有查看权限'}), 403
 
     try:
-        from models.file_info import FileInfo
-        from utils.eo_utils import parse_eo, compare_eo
-        from collections import defaultdict
+        from auto_freeze_service import _build_groups, get_config
+        from utils.eo_utils import compare_eo, parse_eo
 
-        # 获取所有活跃的、有品番和EO的文件
-        active_files = FileInfo.query.filter(
-            FileInfo.is_frozen == False,
-            FileInfo.first_subpno.isnot(None),
-            FileInfo.first_subpno != '',
-            FileInfo.eo.isnot(None),
-            FileInfo.eo != ''
-        ).all()
-
-        # 按品番分组
-        subpno_groups = defaultdict(list)
-        for file in active_files:
-            subpno_groups[file.first_subpno].append(file)
-
+        groups = _build_groups()
         preview_data = []
         total_to_freeze = 0
 
-        for subpno, files in subpno_groups.items():
+        for subpno, files in groups.items():
             if len(files) <= 1:
                 continue
 
             def get_eo_sort_key(file):
                 parsed = parse_eo(file.eo)
-                if parsed is None:
-                    return (999, 999)
-                return parsed
+                return parsed if parsed is not None else (999, 999)
 
             sorted_files = sorted(files, key=get_eo_sort_key)
             latest_file = sorted_files[-1]
-            older_files = sorted_files[:-1]
 
             will_freeze = []
-            for old_file in older_files:
-                cmp_result = compare_eo(latest_file.eo, old_file.eo)
-                if cmp_result and cmp_result > 0:
-                    will_freeze.append({
-                        'id': old_file.id,
-                        'filename': old_file.filename,
-                        'eo': old_file.eo,
-                        'latest_eo': latest_file.eo
-                    })
-                    total_to_freeze += 1
+            for old_file in sorted_files[:-1]:
+                if compare_eo(latest_file.eo, old_file.eo) <= 0:
+                    continue
+                will_freeze.append({
+                    'id': old_file.id,
+                    'filename': old_file.filename,
+                    'eo': old_file.eo,
+                    'latest_eo': latest_file.eo
+                })
+                total_to_freeze += 1
 
             if will_freeze:
                 preview_data.append({
@@ -1552,7 +1487,8 @@ def api_freeze_old_versions_preview():
             'success': True,
             'total_to_freeze': total_to_freeze,
             'groups_affected': len(preview_data),
-            'preview': preview_data
+            'preview': preview_data,
+            'auto_freeze': get_config()
         })
     except Exception as e:
         current_app.logger.error(f'预览旧版本冻结失败: {str(e)}')
