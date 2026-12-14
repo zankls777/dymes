@@ -1292,6 +1292,21 @@
                 if (e.key === 'Enter') { e.preventDefault(); handleManualAdd(); }
             });
 
+            // 所有录入框统一转大写：输入瞬间即转换，解析/查重无需再区分大小写
+            function uppercaseOnInput(input) {
+                const start = input.selectionStart;
+                const end = input.selectionEnd;
+                const upper = input.value.toUpperCase();
+                if (input.value !== upper) {
+                    input.value = upper;
+                    // 保留光标位置，避免连续输入时跳到末尾
+                    if (start !== null && end !== null) input.setSelectionRange(start, end);
+                }
+            }
+            [circuitInput, machineInput, manualLot, manualCircuit, manualMachine].forEach(function(input) {
+                input.addEventListener('input', function() { uppercaseOnInput(input); });
+            });
+
             // ---------- 保存数据（统一保存入库 → 数据下载页可查询） ----------
             // 分批提交保存（每批 BATCH_SIZE 条），进度条实时反馈迁移进度。
             // 每批一次 HTTP 往返 + 一次事务提交，批次过小会显著放大网络与提交开销

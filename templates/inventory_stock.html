@@ -137,11 +137,11 @@
                     <div class="row g-3">
                         <div class="col-12 col-md-6">
                             <label class="form-label req">资材品番</label>
-                            <input type="text" class="form-control" id="fKscPno" maxlength="50" placeholder="扫码或输入">
+                            <input type="text" class="form-control" id="fKscPno" maxlength="50" placeholder="扫码或输入" style="text-transform:uppercase;">
                         </div>
                         <div class="col-12 col-md-6">
                             <label class="form-label">业体品番</label>
-                            <input type="text" class="form-control" id="fCorpPno" maxlength="100">
+                            <input type="text" class="form-control" id="fCorpPno" maxlength="100" style="text-transform:uppercase;">
                         </div>
                         <div class="col-12 col-md-6">
                             <label class="form-label">位置</label>
@@ -376,11 +376,26 @@
             document.getElementById(id).addEventListener('input', previewBalance);
         });
 
+        // 品番输入即转大写：覆盖资材品番/业体品番/搜索关键字，保留光标位置
+        function uppercaseOnInput(input) {
+            var start = input.selectionStart;
+            var end = input.selectionEnd;
+            var upper = input.value.toUpperCase();
+            if (input.value !== upper) {
+                input.value = upper;
+                if (start !== null && end !== null) input.setSelectionRange(start, end);
+            }
+        }
+        ['fKscPno', 'fCorpPno', 'keyword'].forEach(function (id) {
+            var el = document.getElementById(id);
+            el.addEventListener('input', function () { uppercaseOnInput(el); });
+        });
+
         function openItemModal(it) {
             document.getElementById('itemModalTitle').textContent = it ? '编辑在库记录' : '新增在库记录';
             document.getElementById('fId').value = it ? it.id : '';
-            document.getElementById('fKscPno').value = it ? it.ksc_pno : '';
-            document.getElementById('fCorpPno').value = it ? it.corp_pno : '';
+            document.getElementById('fKscPno').value = it ? (it.ksc_pno || '').toUpperCase() : '';
+            document.getElementById('fCorpPno').value = it ? (it.corp_pno || '').toUpperCase() : '';
             document.getElementById('fLocation').value = it ? it.location : '';
             document.getElementById('fInitialQty').value = it ? it.initial_qty : 0;
             document.getElementById('fInboundQty').value = it ? it.inbound_qty : 0;
@@ -414,8 +429,8 @@
         document.getElementById('btnSaveItem').addEventListener('click', function () {
             var payload = {
                 id: document.getElementById('fId').value || null,
-                ksc_pno: document.getElementById('fKscPno').value.trim(),
-                corp_pno: document.getElementById('fCorpPno').value.trim(),
+                ksc_pno: document.getElementById('fKscPno').value.trim().toUpperCase(),
+                corp_pno: document.getElementById('fCorpPno').value.trim().toUpperCase(),
                 location: document.getElementById('fLocation').value.trim(),
                 initial_qty: document.getElementById('fInitialQty').value || 0,
                 inbound_qty: document.getElementById('fInboundQty').value || 0,
