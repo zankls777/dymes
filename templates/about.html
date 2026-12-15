@@ -147,6 +147,9 @@
                     <button class="btn btn-warning" id="updateBtn" type="button">
                         <i class="fa fa-refresh me-1"></i>更新并重启
                     </button>
+                    <button class="btn btn-danger d-none" id="shutdownBtn" type="button">
+                        <i class="fa fa-power-off me-1"></i>停止服务
+                    </button>
                 </div>
                 <div class="small text-muted mb-2">
                     更新会从 GitHub（不通时自动回退 Gitee）拉取最新代码；instance/、logs/、backups/ 等运行数据不受影响，
@@ -466,6 +469,10 @@
                 if (!data.success) throw new Error(data.error || '加载失败');
                 $('appName').textContent = data.app_name || '-';
                 $('runMode').textContent = (data.flask_config === 'production' ? '生产模式' : '开发模式');
+                // 停机仅在生产模式可用（开发模式热重载会立即拉起服务）
+                if ($('shutdownBtn')) {
+                    $('shutdownBtn').classList.toggle('d-none', data.flask_config !== 'production');
+                }
                 $('port').textContent = data.port || '-';
                 $('uptime').textContent = fmtUptime(data.uptime_seconds);
                 $('pythonVersion').textContent = data.python_version || '-';
@@ -745,6 +752,49 @@
             }
         }
 
+        // ---- 停止服务（仅生产模式，需 admin 密码 + 两次确认）----
+        async function doShutdown() {
+            const btn = $('shutdownBtn');
+            // 第 1 次确认：告知后果
+            if (!window.confirm('即将停止服务，全部用户会立即断线。\n' +
+                                '停机后需人工执行 start.bat / start.sh 才能重新启动。\n\n确定继续吗？')) return;
+
+            // 输入当前管理员密码（前端不做判断，由后端用哈希校验）
+            const password = window.prompt('请输入当前管理员密码以确认停机：');
+            if (password === null || password === '') return;
+
+            // 第 2 次确认：最终兜底，防止误触
+            if (!window.confirm('最后确认：服务将立即停止，你需要手动启动才能恢复。\n确定执行停机吗？')) return;
+
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa fa-spinner fa-spin me-1"></i>停机中...';
+            setState('正在提交停机指令...', 'text-danger');
+            try {
+                const resp = await fetch('/api/about/shutdown', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF },
+                    body: JSON.stringify({ password: password })
+                });
+                const data = await resp.json();
+                if (!data.success) throw new Error(data.error || '停机失败');
+                setState('服务即将停止：' + (data.message || ''), 'text-danger');
+                log('停机指令已提交，服务将在约 2 秒后停止');
+                // 等待服务真的断开后提示手动启动
+                setTimeout(showStoppedNotice, 3000);
+            } catch (e) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa fa-power-off me-1"></i>停止服务';
+                setState('停机失败：' + e.message, 'text-danger');
+            }
+        }
+
+        // 服务停止后给出明确的手动启动指引
+        function showStoppedNotice() {
+            setState('服务已停止。请在服务器执行 start.bat（Windows）或 bash start.sh（Linux）重新启动。',
+                     'text-danger');
+            log('服务已停止，请手动启动');
+        }
+
         // ---- 变更修复历史 ----
         async function loadHistory() {
             try {
@@ -884,6 +934,7 @@
 
         if (checkBtn) checkBtn.addEventListener('click', checkUpdate);
         if (updateBtn) updateBtn.addEventListener('click', doUpdate);
+        if ($('shutdownBtn')) $('shutdownBtn').addEventListener('click', doShutdown);
         $('refreshInfoBtn').addEventListener('click', loadInfo);
         $('refreshHistoryBtn').addEventListener('click', loadHistory);
         if ($('refreshOnlineBtn')) $('refreshOnlineBtn').addEventListener('click', loadOnline);

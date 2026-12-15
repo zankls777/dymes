@@ -22481,6 +22481,44 @@ def about_do_update():
         return jsonify({'success': False, 'error': str(e)}), 409
 
 
+@main_bp.route('/api/about/shutdown', methods=['POST'])
+@login_required
+def about_shutdown():
+    """停机（高危）：校验当前 admin 密码后立即终止服务进程。
+
+    仅生产模式（waitress）允许；开发模式 use_reloader 会拉起子进程，
+    无法可靠停机，故直接拒绝。先返回 JSON，再延迟退出，避免前端收不到响应。
+    """
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': '未登录'}), 401
+
+    # 实时查库校验 admin 身份，不信任 session 快照
+    user = db.session.get(UserInfo, session['user_id'])
+    if not user or not user.is_admin:
+        return jsonify({'success': False, 'error': '仅管理员可执行停机'}), 403
+
+    data = request.get_json(silent=True) or {}
+    password = data.get('password') or ''
+    if not password or not check_password_hash(user.password, password):
+        return jsonify({'success': False, 'error': '管理员密码错误'}), 401
+
+    # 仅生产模式允许停机：开发模式 reloader 会把进程拉起，无法停干净
+    if os.environ.get('FLASK_CONFIG', 'development') != 'production':
+        return jsonify({'success': False,
+                        'error': '开发模式不支持停机（热重载会自动拉起服务），请在生产模式操作'}), 409
+
+    try:
+        log_operation(OperationType.SYSTEM_UPDATE, f'管理员停机：{user.username} 终止服务进程',
+                      target_type=TargetType.SYSTEM, user_id=user.id)
+    except Exception as e:
+        current_app.logger.warning(f'记录停机日志失败: {e}')
+
+    current_app.logger.warning(f'管理员 {user.username} 触发停机，服务将在 2 秒后终止')
+    # 延迟退出，先让 JSON 响应返回给前端
+    threading.Timer(2.0, lambda: os._exit(0)).start()
+    return jsonify({'success': True, 'message': '服务将在 2 秒后停止，请手动重新启动'})
+
+
 @main_bp.route('/api/about/proxy', methods=['POST'])
 @login_required
 def about_save_proxy():
