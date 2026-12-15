@@ -91,7 +91,7 @@
                                     <i class="fa fa-upload me-1"></i> 恢复（覆盖当前数据）
                                 </button>
                             </div>
-                            <div class="form-text text-danger">恢复将用快照覆盖当前全部业务数据，请谨慎操作。</div>
+                            <div class="form-text text-danger">恢复将用快照覆盖当前全部业务数据，请谨慎操作。快照超过 200MB 时请勿走浏览器上传，请将数据库文件放置到 <code>instance\backups\</code> 目录，在项目根目录执行 <code>python restore_db_local.py</code>（该目录下内有且仅有一个 .db 时才会继续）。</div>
                             <!-- 恢复进度：上传进度条 + 服务器端各阶段进度 -->
                             <div id="restoreProgressBox" class="mt-2 d-none">
                                 <div class="progress" style="height: 20px;">
@@ -106,6 +106,16 @@
                     </div>
                 </div>
             </div>
+        </div>
+        {% endif %}
+
+        {% if session.get('is_admin') %}
+        <div class="alert alert-info py-2 small">
+            <i class="fa fa-info-circle me-1"></i>
+            <strong>大快照（&gt;200MB）恢复：</strong>请勿通过浏览器上传，改用本地脚本，稳定且支持 GB 级数据库：
+            将数据库文件放置到 <code>instance\backups\</code> 目录，在项目根目录执行 <code>python restore_db_local.py</code>
+            （自动识别该目录下唯一快照；目录内有 0 个或 &ge;2 个 .db 时禁止恢复）。
+            执行前先停止服务，脚本会自动备份当前库、校验快照并完成结构升级。
         </div>
         {% endif %}
 
@@ -437,6 +447,13 @@
                 e.preventDefault();
                 const file = document.getElementById('snapshotFile').files[0];
                 if (!file) { alert('请选择 .db 备份快照'); return; }
+                // GB 级快照走浏览器上传极易中断，直接引导使用本地脚本
+                if (file.size > 200 * 1024 * 1024) {
+                    alert('快照超过 200MB（当前 ' + (file.size / 1024 / 1024 / 1024).toFixed(2) +
+                          ' GB），浏览器上传不可靠。\n请把文件放到 instance\\backups\\ 目录，\n' +
+                          '停服后在根目录执行：python restore_db_local.py');
+                    return;
+                }
                 if (!confirm('恢复将覆盖当前全部业务数据，确定继续？')) return;
 
                 clearTimeout(pollTimer);
@@ -481,7 +498,10 @@
                 };
                 xhr.onerror = function() {
                     restoreBtn.disabled = false;
-                    alert('恢复请求失败（网络错误）');
+                    progressBox.classList.add('d-none');
+                    alert('上传中断（网络错误）：文件过大或服务重启会导致此问题。\n' +
+                          '请把文件放到 instance\\backups\\ 目录，\n' +
+                          '停服后在根目录执行：python restore_db_local.py');
                 };
                 xhr.send(fd);
             });

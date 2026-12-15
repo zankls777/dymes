@@ -279,6 +279,7 @@
             border-radius: 10px;
             outline: none;
             transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+            -webkit-appearance: none;  /* iOS 去默认内阴影 */
         }
         .input-wrap input::placeholder { color: #a9bacd; }
         .input-wrap input:hover { border-color: #c8d9ee; }
@@ -305,6 +306,10 @@
             transition: color 0.2s ease, background 0.2s ease;
         }
         .toggle-pwd:hover { color: var(--brand); background: rgba(27, 107, 255, 0.08); }
+        .toggle-pwd:focus-visible {
+            outline: 2px solid var(--brand);
+            outline-offset: 1px;
+        }
 
         .form-meta {
             display: flex;
@@ -321,14 +326,15 @@
             gap: 7px;
             cursor: pointer;
             user-select: none;
+            padding: 6px 2px;            /* 扩大点击热区 */
         }
         .remember-check input {
-            width: 15px; height: 15px;
+            width: 16px; height: 16px;
             margin: 0;
             accent-color: var(--brand);
             cursor: pointer;
         }
-        .form-meta .meta-hint { color: #9fb0c4; }
+        .form-meta .meta-hint { color: #9fb0c4; text-align: right; }
 
         /* 登录按钮 */
         .btn-login {
@@ -408,14 +414,68 @@
             .form-panel { justify-content: center; }
             .login-card { width: 400px; }
         }
-        @media (max-width: 420px) {
-            .login-card { padding: 34px 22px 26px; border-radius: 16px; }
-            .card-title { font-size: 1.28rem; }
+        /* 手机横屏 / 大屏（≤480px）：提升触控体验 */
+        @media (max-width: 480px) {
+            .layout { padding: 16px; }
+            .login-card {
+                width: 100%;
+                padding: 34px 24px 26px;
+                border-radius: 16px;
+            }
+            .card-title { font-size: 1.28rem; letter-spacing: 1px; }
+            .card-sub { font-size: 0.76rem; margin-bottom: 22px; }
+            /* 输入项放大到移动端舒适尺寸 */
+            .input-wrap input {
+                height: 54px;
+                font-size: 16px;            /* ≥16px 防止 iOS 聚焦时自动缩放 */
+                padding: 0 52px 0 46px;
+                border-radius: 12px;
+            }
+            .input-wrap .field-icon { left: 16px; font-size: 1rem; }
+            .toggle-pwd {
+                width: 44px; height: 44px;   /* 推荐触控目标尺寸 */
+                right: 4px;
+            }
+            /* checkbox 与 label 整体扩大点击区域 */
+            .remember-check { padding: 8px 4px; font-size: 0.88rem; }
+            .remember-check input { width: 18px; height: 18px; }
+            /* form-meta 换行，避免一行挤爆 */
+            .form-meta {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 8px;
+                margin: 8px 0 20px;
+            }
+            .form-meta .meta-hint { font-size: 0.76rem; text-align: left; opacity: 0.75; }
+            .btn-login {
+                height: 54px;
+                border-radius: 12px;
+                font-size: 1.02rem;
+                letter-spacing: 4px;
+                text-indent: 4px;
+            }
+        }
+        /* 小屏手机（≤360px，如 iPhone SE / 小屏安卓） */
+        @media (max-width: 360px) {
+            .login-card { padding: 30px 18px 22px; border-radius: 14px; }
+            .card-title { font-size: 1.15rem; letter-spacing: 0.5px; }
+            .card-sub { font-size: 0.72rem; letter-spacing: 0; margin-bottom: 18px; }
+            .input-wrap input { height: 50px; font-size: 16px; }
+            .toggle-pwd { width: 40px; height: 40px; }
+            .btn-login { height: 50px; letter-spacing: 3px; text-indent: 3px; font-size: 0.96rem; }
+            .field { margin-bottom: 14px; }
+            .card-note { font-size: 0.70rem; margin-top: 20px; padding-top: 14px; }
         }
         @media (prefers-reduced-motion: reduce) {
             .login-card, .error-message { animation: none; }
             .orb { animation: none; }
             .btn-login { transition: none; }
+        }
+        /* 移动端：禁止双指/双击缩放（输入框聚焦时避免意外放大） */
+        @media (max-width: 480px) {
+            .input-wrap input { touch-action: manipulation; }
+            .btn-login { touch-action: manipulation; }
+            .toggle-pwd { touch-action: manipulation; }
         }
     </style>
 </head>
