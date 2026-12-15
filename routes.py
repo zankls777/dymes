@@ -190,6 +190,37 @@ def _nav_perf_int(value):
     return n if n > 0 else 0
 
 
+@main_bp.route('/api/online/heartbeat', methods=['POST'])
+@csrf_exempt_route
+def online_heartbeat():
+    """接收前端心跳，登记一台在线设备。无需登录（未登录设备也计入在线）。"""
+    from utils.online_devices import heartbeat
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({'ok': False}), 400
+    device_id = str(payload.get('device_id') or '').strip()[:128]
+    if not device_id:
+        return jsonify({'ok': False, 'msg': '缺少 device_id'}), 400
+    # 用户名只信服务端会话，防止客户端伪造他人身份
+    username = str(session.get('username') or '')
+    ip = request.remote_addr or ''
+    page = str(payload.get('page') or '')[:200]
+    heartbeat(device_id, username=username, ip=ip, page=page)
+    return jsonify({'ok': True})
+
+
+@main_bp.route('/api/online/summary', methods=['GET'])
+@login_required
+def online_summary():
+    """在线设备汇总：登录用户可见总数，仅管理员可见明细。"""
+    from utils.online_devices import snapshot
+    data = snapshot()
+    if not session.get('is_admin'):
+        # 非管理员只返回总数，不暴露设备明细（IP/用户/页面）
+        return jsonify({'ok': True, 'data': {'count': data['count'], 'devices': []}})
+    return jsonify({'ok': True, 'data': data})
+
+
 @main_bp.route('/api/nav-perf', methods=['POST'])
 @csrf_exempt_route
 def nav_perf_report():

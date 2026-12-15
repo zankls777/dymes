@@ -89,10 +89,36 @@
                     <div class="col-md-6"><span class="info-label">主机名：</span><span class="info-value" id="hostname">-</span></div>
                     <div class="col-md-6"><span class="info-label">操作系统：</span><span class="info-value" id="platform">-</span></div>
                     <div class="col-md-6"><span class="info-label">启动时间：</span><span class="info-value" id="startedAt">-</span></div>
+                    <div class="col-md-6"><span class="info-label">在线设备：</span><span class="info-value" id="onlineCount">-</span></div>
                     <div class="col-12"><span class="info-label">数据库：</span><span class="info-value version-code" id="dbPath">-</span></div>
                 </div>
             </div>
         </div>
+
+        {% if is_admin_user %}
+        <div class="card mb-3" id="onlineDeviceCard">
+            <div class="card-header bg-info text-white py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <h6 class="mb-0 small"><i class="fa fa-users me-2"></i>在线设备明细</h6>
+                <button class="btn btn-sm btn-light" id="refreshOnlineBtn" type="button">
+                    <i class="fa fa-refresh me-1"></i>刷新
+                </button>
+            </div>
+            <div class="card-body py-2">
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover mb-0 small">
+                        <thead>
+                            <tr>
+                                <th>登录用户</th><th>IP</th><th>当前页面</th><th>最后活跃</th>
+                            </tr>
+                        </thead>
+                        <tbody id="onlineDeviceBody">
+                            <tr><td colspan="4" class="text-muted text-center">加载中…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        {% endif %}
 
         <div class="card mb-3">
             <div class="card-header bg-success text-white py-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
@@ -466,6 +492,32 @@
             }
         }
 
+        // 在线设备：所有登录用户可见总数，管理员额外渲染明细表
+        async function loadOnline() {
+            try {
+                const resp = await fetch('/api/online/summary', { headers: { 'Accept': 'application/json' } });
+                const result = await resp.json();
+                if (!result.ok) { $('onlineCount').textContent = '-'; return; }
+                const data = result.data || {};
+                $('onlineCount').textContent = (data.count || 0) + ' 台';
+                const body = $('onlineDeviceBody');
+                if (!body) return;  // 非管理员无明细表
+                const devices = data.devices || [];
+                if (!devices.length) {
+                    body.innerHTML = '<tr><td colspan="4" class="text-muted text-center">暂无在线设备</td></tr>';
+                    return;
+                }
+                body.innerHTML = devices.map(d => {
+                    const name = d.username ? esc(d.username) : '<span class="text-muted">未登录</span>';
+                    const seen = d.last_seen ? new Date(d.last_seen * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '-';
+                    return '<tr><td>' + name + '</td><td>' + esc(d.ip) + '</td><td>' +
+                           esc(d.page) + '</td><td>' + seen + '</td></tr>';
+                }).join('');
+            } catch (e) {
+                $('onlineCount').textContent = '-';
+            }
+        }
+
         async function checkUpdate() {
             if (!canUpdate) return;
             checkBtn.disabled = true;
@@ -834,9 +886,13 @@
         if (updateBtn) updateBtn.addEventListener('click', doUpdate);
         $('refreshInfoBtn').addEventListener('click', loadInfo);
         $('refreshHistoryBtn').addEventListener('click', loadHistory);
+        if ($('refreshOnlineBtn')) $('refreshOnlineBtn').addEventListener('click', loadOnline);
 
         loadInfo();
         loadHistory();
+        loadOnline();
+        // 每 20 秒刷新在线状态，与心跳间隔一致
+        setInterval(loadOnline, 20000);
     })();
     </script>
 
