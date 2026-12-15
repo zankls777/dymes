@@ -23,6 +23,7 @@ class WireScanDetail(db.Model):
     circuit_no = db.Column(db.String(100), nullable=True)    # 回路号
     part_no = db.Column(db.String(100), nullable=True)       # 品番（快照）
     jx_eo = db.Column(db.String(50), nullable=True)          # 京信EO（快照）
+    vehicle_type = db.Column(db.String(100), nullable=True)  # 车种别（快照，取 SubList.VehicleType）
     set_code = db.Column(db.String(50), nullable=True)       # 图纸编号 SetCode（快照，用于同图纸兄弟回路过滤）
     seq = db.Column(db.Integer, default=0)                   # 同回路内行序（按 sub_list.id）
 
@@ -54,6 +55,9 @@ class WireScanDetail(db.Model):
             # 保留快照行固化的品番/EO，供下载/录入页「兼容键」逻辑读取
             # （LOT 登录资料后来变更时仍需按快照原品番/EO 命中）
             'part_no': self.part_no or '', 'jx_eo': self.jx_eo or '',
+            # 车种别同源：取 SubList.VehicleType（与 sublist 页面车种列一致）
+            # getattr 兜底：兼容生产库尚未执行结构升级（缺列）的旧表
+            'vehicle_type': (getattr(self, 'vehicle_type', None) or ''),
             'set_code': self.set_code or '',
             'wire': self.wire or '', 'color': self.color or '', 'sq': self.sq or '',
             'length_cut2': self.length_cut2 or '',

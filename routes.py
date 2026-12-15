@@ -5502,16 +5502,8 @@ def _wire_sublist_circuit_rows(part, eo, circuit):
     rows = _query(base_active)
     if rows:
         return rows
-    # O(1) 闸门：该品番/EO 组合从未上传或已被删除 → 不可能有 sub_list 行，
-    # 直接返回，避免后续 exists() 和归一化全表扫描（79 万行）
-    try:
-        if (part.lower(), eo.lower()) not in _get_file_resource_pairs_set():
-            return []
-    except Exception as e:
-        logger.debug('操作异常已降级处理: %s', e)
-    # 组合在 file_info 中存在但活跃精确查询无果：
-    # 用 base_any（仅 deleted=0，走索引 ~1ms）判断精确键是否存在，
-    # 避免 base_active（含 is_frozen=0）触发全表扫描（~400ms）
+    # 精确键（含冻结行）是否存在直接以 SubList 为准：
+    # file_info 缓存可能尚未建立或文件被改名，不能据此跳过资料查询（否则冻结资料拉不出）
     if _part_eo_exists(base_any):
         # 精确键存在（含冻结行）：查冻结精确（走索引）
         return _query(base_any)
@@ -5565,6 +5557,7 @@ def _wire_store_snapshot(lot_no, circuit_no, part, eo, sub_rows):
         mappings.append({
             'lot_no': lot_no, 'circuit_no': circuit_no,
             'part_no': part, 'jx_eo': eo,
+            'vehicle_type': (getattr(s, 'VehicleType', None) or '').strip() or None,  # 与 sublist 页面同源
             'set_code': (getattr(s, 'SetCode', None) or '').strip() or None,
             'seq': seq,
             'wire': s.Wire, 'color': s.Color, 'sq': _wire_fmt_sq(s.SQ), 'length_cut2': s.Length_Cut2,
@@ -6228,6 +6221,29 @@ def _wire_build_lot_info(records, lot_nos):
     return lot_info
 
 
+def _wire_lookup_sublist_vehicles(keys):
+    """历史快照缺车种时，按 (品番, EO, 回路) 补查 SubList.VehicleType。
+
+    与 sublist 页面同源；按 (品番,EO) 分组批量查，避免逐行查库。
+    """
+    from sqlalchemy import func
+    from models.sub_list import SubList
+    grouped = {}
+    for part, eo, c_up in keys:
+        grouped.setdefault((part, eo), set()).add(c_up)
+    result = {}
+    for (part, eo), circuits in grouped.items():
+        for c_up, vehicle in (SubList.query
+                              .with_entities(func.upper(func.trim(SubList.Circuit)),
+                                             SubList.VehicleType)
+                              .filter(SubList.SubPno == part, SubList.EoKsc == eo,
+                                      SubList.deleted == False)
+                              .all()):
+            if vehicle and c_up in circuits:
+                result.setdefault((part, eo, c_up), vehicle)
+    return result
+
+
 def _wire_load_snapshot_map(lot_info, lot_circuit, lazy_heal=True):
     """直接从 wire_scan_detail 文本表读取明细，返回 (subl, subl_by_lot)。
 
@@ -6255,6 +6271,23 @@ def _wire_load_snapshot_map(lot_info, lot_circuit, lazy_heal=True):
     snap_group = {}
     for d in snap_rows:
         snap_group.setdefault((d.lot_no, (d.circuit_no or '').strip().upper()), []).append(d)
+    # 历史快照（无 vehicle_type）按 (品番,EO,回路) 批量补查一次；新快照已有则跳过
+    need_vehicle = []
+    for lot_no, circs in lot_circuit.items():
+        li = lot_info.get(lot_no) or {}
+        part = (li.get('part_no') or '').strip()
+        eo = (li.get('jx_eo') or '').strip()
+        if not (part and eo):
+            continue
+        for circ in circs:
+            c_up = circ.strip().upper()
+            details = snap_group.get((lot_no, c_up)) or []
+            # 兼容未升级旧表：ORM 对象可能没有 vehicle_type 列
+            needs = any(not getattr(d, 'vehicle_type', None) for d in details
+                        if not isinstance(d, dict))
+            if details and needs:
+                need_vehicle.append((part, eo, c_up))
+    sub_vehicles = _wire_lookup_sublist_vehicles(need_vehicle) if need_vehicle else {}
 
     def _put_key(part, eo, c_up, dicts):
         if not (part and eo and c_up):
@@ -6292,6 +6325,18 @@ def _wire_load_snapshot_map(lot_info, lot_circuit, lazy_heal=True):
                 d['sq'] = _wire_fmt_sq(d.get('sq'))
             # 稳定键：仅 LOT+回路（不依赖登录资料，资料删除后仍可命中）
             subl_by_lot[f'{lot_no.strip()}|{c_up}'] = dicts
+            # 车种别同源：优先取 SubList 固化快照（data_download 与 sublist 一致），
+            # 历史快照无该车种时才沿用 LOT 登录资料的 vehicle_type
+            snapshot_vehicle = next(
+                (d.get('vehicle_type') for d in dicts if (d.get('vehicle_type') or '').strip()),
+                '')
+            # 历史快照无固化车种：用 SubList 资料补查（与 sublist 页面同源）
+            if not snapshot_vehicle and part and eo:
+                snapshot_vehicle = sub_vehicles.get((part, eo, c_up), '')
+            if snapshot_vehicle:
+                li['vehicle_type'] = snapshot_vehicle
+                for d in dicts:
+                    d['vehicle_type'] = snapshot_vehicle
             # 主用键：当前 lot_info 的品番/EO（前端下载页/录入页取数键）
             _put_key(part, eo, c_up, dicts)
             # 兼容键：快照行内固化的品番/EO（LOT 登录后来变更过的场景）
@@ -7576,9 +7621,13 @@ def wire_scan_entry_download():
             li = lot_info.get(r.lot_no) or {}
             part_no = li.get('part_no') or ''
             eo = li.get('jx_eo') or ''
-            vehicle = li.get('vehicle_type') or ''
             # 每条记录按自身回路号匹配资料（预遍历已算好，直接复用）
             circ_key, dtl_list = rec_detail_map.get(r.id, ('', []))
+            # 车种别同源：与 sublist 页面一致，优先取 SubList 固化快照的 VehicleType
+            snapshot_vehicle = next(
+                (d.get('vehicle_type') for d in dtl_list if (d.get('vehicle_type') or '').strip()),
+                '')
+            vehicle = snapshot_vehicle or (li.get('vehicle_type') or '')
             rows = dtl_list if dtl_list else [None]
             for dtl in rows:
                 tml = f'{dtl["tml1"] or ""}\n{dtl["tml2"] or ""}' if dtl else ''

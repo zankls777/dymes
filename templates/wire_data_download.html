@@ -412,12 +412,41 @@
             const CACHE_KEY = 'wire_data_dl_v1';
             let abortCtrl = null;
 
+            // 自然排序：数字段按数值比较，避免 RS10 排在 RS2 前；
+            // 不依赖老浏览器可能不支持的 localeCompare numeric 选项
+            function naturalCompare(a, b) {
+                const aa = String(a).match(/\d+|\D+/g) || [];
+                const bb = String(b).match(/\d+|\D+/g) || [];
+                for (let i = 0; i < Math.min(aa.length, bb.length); i++) {
+                    const x = aa[i], y = bb[i];
+                    if (/^\d+$/.test(x) && /^\d+$/.test(y)) {
+                        const d = parseInt(x, 10) - parseInt(y, 10);
+                        if (d) return d;
+                    } else if (x !== y) {
+                        return x < y ? -1 : 1;
+                    }
+                }
+                return aa.length - bb.length;
+            }
+
             function processResp(data) {
-                // 按扫描进入顺序排序：记录 id 随扫描递增，直接用 id 升序（同 id 按 LOT 兜底）
+                // 分组基准 id：每个 LOT 取该批最小 id，保留批次先后；
+                // 同 LOT 内再按回路号自然排序，让同图纸兄弟回路聚合，
+                // 避免后补录的「录入不全」行因 id 较大被排到最后
+                const baseId = {};
+                (data.records || []).forEach(r => {
+                    const lot = String(r.lot_no || '').trim();
+                    if (!lot) return;
+                    const id = Number(r.id) || 0;
+                    if (baseId[lot] === undefined || id < baseId[lot]) baseId[lot] = id;
+                });
                 const sorted = (data.records || []).slice().sort((a, b) => {
-                    const ia = Number(a.id), ib = Number(b.id);
-                    if (ia !== ib) return ia - ib;
-                    return String(a.lot_no || '').localeCompare(String(b.lot_no || ''));
+                    const la = String(a.lot_no || '').trim();
+                    const lb = String(b.lot_no || '').trim();
+                    if (la !== lb) return (baseId[la] ?? 0) - (baseId[lb] ?? 0);
+                    return naturalCompare(
+                        String(a.circuit_no || '').trim(),
+                        String(b.circuit_no || '').trim());
                 });
                 const rows = [];
                 let no = 0;

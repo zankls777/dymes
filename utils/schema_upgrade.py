@@ -118,6 +118,8 @@ COLUMN_UPGRADES = {
         # 图纸编号 SetCode 快照：用于同图纸兄弟回路兜底查询时按 SetCode 精确过滤，
         # 避免返回同 LOT 下不同图纸的无关回路
         ('set_code', 'VARCHAR(50)'),
+        # 车种别快照：取 SubList.VehicleType，保证 wire/data_download 与 sublist 同源
+        ('vehicle_type', 'VARCHAR(100)'),
     ],
     'wire_return_confirm': [
         # 扫描比对时同步拉取的展示字段（品番/规格/颜色/长度/配线区分）

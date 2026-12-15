@@ -590,6 +590,7 @@ def to_scan_detail(fields, frozen=False):
         'circuit': fields.get('circuit_no') or '',
         'part_no': fields.get('part_no') or '',
         'jx_eo': fields.get('eo_version') or '',
+        'vehicle_type': '',  # 车种别同源 SubList.VehicleType，标签不携带时留空
         'wire': fields.get('wire_material') or '',
         'color': fields.get('color_code') or '',
         'sq': fields.get('spec') or '',
