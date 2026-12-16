@@ -7522,6 +7522,54 @@ def wire_crimp_login_match():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+def _wire_natural_compare(a, b):
+    """回路号自然排序比较：数字段按数值比较（RS10 排在 RS2 之后）。
+
+    与 templates/wire_data_download.html 的 naturalCompare 语义保持一致。
+    """
+    aa = re.findall(r'\d+|\D+', str(a))
+    bb = re.findall(r'\d+|\D+', str(b))
+    for x, y in zip(aa, bb):
+        if x.isdigit() and y.isdigit():
+            diff = int(x) - int(y)
+            if diff:
+                return -1 if diff < 0 else 1
+        elif x != y:
+            return -1 if x < y else 1
+    return (len(aa) > len(bb)) - (len(aa) < len(bb))
+
+
+def _wire_sort_records_by_lot_circuit(records):
+    """按「下载页面展示顺序」重排扫描记录：LOT 分组基准 + 同 LOT 内回路号自然排序。
+
+    - 组间：每个 LOT 取该批最小 id 作为基准，保留扫描批次先后；
+    - 组内：回路号自然排序，让同图纸兄弟回路（含后补录的「录入不全」行）聚合。
+    """
+    from functools import cmp_to_key
+
+    base_id = {}
+    for r in records:
+        lot = str(r.lot_no or '').strip()
+        if not lot:
+            continue
+        rid = int(r.id or 0)
+        if lot not in base_id or rid < base_id[lot]:
+            base_id[lot] = rid
+
+    def compare(a, b):
+        la = str(a.lot_no or '').strip()
+        lb = str(b.lot_no or '').strip()
+        if la != lb:
+            da = base_id.get(la, 0)
+            db = base_id.get(lb, 0)
+            return (da > db) - (da < db)
+        return _wire_natural_compare(
+            str(a.circuit_no or '').strip(),
+            str(b.circuit_no or '').strip())
+
+    return sorted(records, key=cmp_to_key(compare))
+
+
 @main_bp.route('/wire/scan_entry/download')
 @login_required
 def wire_scan_entry_download():
@@ -7561,10 +7609,12 @@ def wire_scan_entry_download():
         circuit_filter = _wire_circuit_filter(request.args.get('circuit'))
         if circuit_filter is not None:
             q = q.filter(circuit_filter)
-        # 排序：按记录 id 升序 = 扫描进入的先后顺序（与下载页面展示顺序一致）
-        records = (q
-                   .order_by(WireScanRecord.id)
-                   .all())
+        # 排序与下载页面展示顺序完全一致：每个 LOT 取该批最小 id 作为组基准
+        # （保留扫描批次先后），同 LOT 内按回路号自然排序，让同图纸兄弟回路聚合，
+        # 避免后补录的「录入不全」行因 id 较大被排到最后。
+        # 这里不能用 SQL ORDER BY 表达自然排序，故在 Python 侧重排。
+        records = q.all()
+        records = _wire_sort_records_by_lot_circuit(records)
         lot_nos = list({r.lot_no for r in records})
         # LOT 关联信息：优先读记录上固化的文本快照，缺失才回退 lot_login_info
         lot_info = _wire_build_lot_info(records, lot_nos)
