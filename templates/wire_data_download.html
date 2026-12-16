@@ -13,7 +13,14 @@
         .card { margin-bottom: 20px; }
         .table th { background-color: #f8f9fa; white-space: nowrap; }
         .table td { vertical-align: middle; }
+        /* 固定布局：列宽由 COLUMNS 的 width 精确控制，内容不再挤压换行 */
+        #resultTable { table-layout: fixed; width: max-content; min-width: 100%; }
         #resultWrap { max-height: 65vh; overflow: auto; }
+        /* 清单列宽固定后：普通内容单行不换行；含换行的列保留 <br> 但收紧行高 */
+        .table td.cell-nowrap { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .table td.cell-wrap { white-space: normal; line-height: 1.25; word-break: break-word; }
+        /* sticky 操作列表头需不透明背景，避免滚动时透出下层内容（表头非 tr 子元素） */
+        #resultTable th.sticky-col { left: 0; background-color: #f8f9fa; z-index: 2; position: sticky; }
         .table-editing { background-color: #fffde7 !important; }
         .loading-overlay {
             position: absolute; inset: 0; background: rgba(255,255,255,.8);
@@ -237,16 +244,27 @@
                 toast.show();
             }
 
+            // [表头, 字段, 附加class, 列宽]；列宽固定后内容不再被挤压换行
             const COLUMNS = [
-                ['操作', '_actions', 'sticky-col'],
-                ['车种别', 'vehicle'],
-                ['EO', 'eo'], ['品番', 'part_no'], ['LOT/NO', 'lot_no'],
-                ['回路号', 'circuit_no'], ['线质', 'wire'], ['规格/颜色', 'spec_color'],
-                ['长度', 'length_cut2'], ['数量', 'qty'], ['配线区分', 'div_type'],
-                ['端子名1/2', 'terminal'], ['号机名', 'machine'], ['压高', 'crimp'],
-                ['备注', 'remark'], ['返回确认', 'return_status'],
-                ['操作人', 'created_by_name'], ['日期', 'date'],
-                ['返回时间', 'return_date']
+                ['操作', '_actions', 'sticky-col', '76px'],
+                ['车种别', 'vehicle', '', '110px'],
+                ['EO', 'eo', '', '110px'],
+                ['品番', 'part_no', '', '112px'],
+                ['LOT/NO', 'lot_no', '', '108px'],
+                ['回路号', 'circuit_no', '', '92px'],
+                ['线质', 'wire', '', '86px'],
+                ['规格/颜色', 'spec_color', '', '96px'],
+                ['长度', 'length_cut2', '', '76px'],
+                ['数量', 'qty', '', '62px'],
+                ['配线区分', 'div_type', '', '82px'],
+                ['端子名1/2', 'terminal', '', '150px'],
+                ['号机名', 'machine', '', '92px'],
+                ['压高', 'crimp', '', '86px'],
+                ['备注', 'remark', '', '78px'],
+                ['返回确认', 'return_status', '', '92px'],
+                ['操作人', 'created_by_name', '', '86px'],
+                ['日期', 'date', '', '150px'],
+                ['返回时间', 'return_date', '', '150px']
             ];
 
             function esc(s) {
@@ -305,8 +323,10 @@
             }
 
             function renderRows(rows, totalCount) {
-                headerRow.innerHTML = COLUMNS.map(c =>
-                    `<th class="${c[2] || ''}">${c[0]}</th>`).join('');
+                // 固定列宽 + 表头不换行，避免内容列被挤压
+                headerRow.innerHTML = COLUMNS
+                    .map(c => `<th class="${c[2] || ''}" style="width:${c[3]}; min-width:${c[3]};">${c[0]}</th>`)
+                    .join('');
                 tbody.innerHTML = '';
                 if (!rows.length) {
                     tbody.innerHTML = `<tr><td colspan="${COLUMNS.length}" class="text-center text-muted py-4">
@@ -321,20 +341,25 @@
                             tr.classList.add('table-danger');
                         }
                         tr.innerHTML = COLUMNS.map(c => {
-                            if (c[1] === '_actions') return actionsCellHtml(r);
-                            const v = String(r[c[1]] == null ? '' : r[c[1]]);
-                            if (c[1] === 'terminal' || c[1] === 'crimp' || c[1] === 'div_type') {
-                                return `<td>${esc(v).replace(/\n/g, '<br>')}</td>`;
+                            const key = c[1];
+                            const widthStyle = `style="width:${c[3]}; min-width:${c[3]};"`;
+                            if (key === '_actions') return actionsCellHtml(r);
+                            const v = String(r[key] == null ? '' : r[key]);
+                            // 压高/端子/配线区分含换行，用 <br> 展示；限制列宽避免整行被撑高
+                            if (key === 'terminal' || key === 'crimp' || key === 'div_type') {
+                                return `<td class="cell-wrap" ${widthStyle}>${esc(v).replace(/\n/g, '<br>')}</td>`;
                             }
-                            if (c[1] === 'remark' && v) {
-                                return `<td><span class="badge bg-danger">${esc(v)}</span></td>`;
+                            if (key === 'remark' && v) {
+                                return `<td class="cell-nowrap" ${widthStyle}><span class="badge bg-danger">${esc(v)}</span></td>`;
                             }
-                            if (c[1] === 'return_status') {
-                                return v === '已返回'
-                                    ? '<td class="text-center"><span class="badge bg-success">已返回</span></td>'
-                                    : '<td class="text-center"><span class="badge bg-secondary">未返回</span></td>';
+                            if (key === 'return_status') {
+                                return `<td class="text-center cell-nowrap" ${widthStyle}>`
+                                    + (v === '已返回'
+                                        ? '<span class="badge bg-success">已返回</span>'
+                                        : '<span class="badge bg-secondary">未返回</span>')
+                                    + '</td>';
                             }
-                            return `<td>${esc(v)}</td>`;
+                            return `<td class="cell-nowrap" ${widthStyle} title="${esc(v)}">${esc(v)}</td>`;
                         }).join('');
                         frag.appendChild(tr);
                     });
