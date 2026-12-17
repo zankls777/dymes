@@ -19,7 +19,6 @@
 权限编码（与 utils/permission_catalog.py 一致）：
     页面访问 can_mes_group；导出 can_mes_group_download
 """
-import csv
 import io
 import logging
 from datetime import datetime, date
@@ -650,7 +649,14 @@ _EXPORT_HEADERS = [
 
 @mes_bp.route('/api/settlement/export', methods=['GET'])
 def settlement_export():
-    """导出结算清单为 CSV（UTF-8 BOM），并附按币种汇总行。"""
+    """导出结算清单为 Excel（含按业体+币种汇总区）。"""
+    from flask import send_file
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+    except ImportError:
+        return jsonify(success=False, message='服务器缺少 openpyxl 依赖'), 500
+
     user, err = _require_perm(PERM_DOWNLOAD)
     if err:
         return err
@@ -672,26 +678,45 @@ def settlement_export():
         rows = [r for r in rows
                 if kw in r['pno'].lower() or kw in r['lot_no'].lower()]
 
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow([label for _k, label in _EXPORT_HEADERS])
     # 先按原始数据汇总，再与明细一起脱敏，避免脱敏后币种丢失导致汇总错乱
     summary = _currency_summary(rows)
     if not _has_perm(user, PERM_UNMASK):
         rows, summary = _mask_settlement(rows, summary)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '结算清单'
+    headers = [label for _k, label in _EXPORT_HEADERS]
+    ws.append(headers)
+    head_font = Font(bold=True, color='FFFFFF')
+    head_fill = PatternFill('solid', fgColor='2E7D32')
+    center = Alignment(horizontal='center', vertical='center')
+    for cell in ws[1]:
+        cell.font = head_font
+        cell.fill = head_fill
+        cell.alignment = center
     for r in rows:
-        writer.writerow(['' if r.get(k) is None else r.get(k) for k, _label in _EXPORT_HEADERS])
+        ws.append(['' if r.get(k) is None else r.get(k)
+                   for k, _label in _EXPORT_HEADERS])
 
     # 按业体+币种汇总：追加空行 + 汇总区，便于财务分业体核对
     if summary:
-        writer.writerow([])
-        writer.writerow(['业体', '币种', '包装数量合计', '结算金额合计'])
+        ws.append([])
+        ws.append(['业体', '币种', '包装数量合计', '结算金额合计'])
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True)
         for b in summary:
-            writer.writerow([b['tenant'], b['currency'], b['pack_qty'], b['amount']])
+            ws.append([b['tenant'], b['currency'], b['pack_qty'], b['amount']])
 
-    # UTF-8 BOM 保证 Excel 正确识别中文
-    content = '\ufeff' + buf.getvalue()
-    resp = make_response(content)
-    resp.headers['Content-Type'] = 'text/csv; charset=utf-8'
-    resp.headers['Content-Disposition'] = 'attachment; filename=mes_settlement.csv'
-    return resp
+    # 列宽与首行冻结，便于查阅
+    widths = [10, 16, 20, 12, 12, 12, 12, 12, 20, 12, 12, 12, 14, 20]
+    for i, width in enumerate(widths, start=1):
+        ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = width
+    ws.freeze_panes = 'A2'
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(
+        buf, as_attachment=True, download_name='mes_settlement.xlsx',
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

@@ -23,6 +23,7 @@ from models.user_info import UserInfo  # noqa: E402
 from models.plan_login import PlanLogin  # noqa: E402
 from models.production_inbound import ProductionInbound  # noqa: E402
 from models.quality_check import QualityCheck  # noqa: E402
+from models.unit_price import UnitPrice  # noqa: E402
 from models.rbac import PermissionGroup, GroupPermission, UserGroup  # noqa: E402
 from utils.rbac_service import invalidate_user_permission_cache  # noqa: E402
 
@@ -305,6 +306,23 @@ class MesMobileApiTestCase(unittest.TestCase):
 
         blocked = self.no_tenant_client.get('/mes/api/quality/pending_lots')
         self.assertEqual(blocked.status_code, 403)
+
+    def test_plan_price_check(self):
+        """计划登录单价提醒：未登录返回 registered=False，登录后 True。"""
+        url = '/mes/api/plan/price_check'
+        res = self.client.get(url, query_string={'pno': 'P-NO-PRICE', 'date': '2026-12-10'})
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.get_json()['registered'])
+
+        db.session.add(UnitPrice(effective_date=date(2026, 12, 1), pno='P-NO-PRICE',
+                                 unit_price=12.5, currency='CNY', customer='A'))
+        db.session.commit()
+        res = self.client.get(url, query_string={'pno': 'P-NO-PRICE', 'date': '2026-12-10',
+                                                 'tenant': 'A'})
+        data = res.get_json()
+        self.assertTrue(data['registered'])
+        self.assertEqual(data['effective_date'], '2026-12-01')
+        self.assertEqual(data['currency'], 'CNY')
 
     def test_mobile_pages(self):
         for key in ('production', 'quality'):

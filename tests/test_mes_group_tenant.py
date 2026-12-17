@@ -6,7 +6,7 @@
 2) 按业体筛选只返回对应业体明细；
 3) 非管理员账号只能看到本业体数据（多业体 tenant_scope 同样生效）；
 4) 汇总按「业体 + 币种」分组，不同业体分开计费；
-5) 导出 CSV 表头含业体列，汇总区也按业体分组；
+5) 导出 Excel 表头含业体列，汇总区也按业体分组；
 6) 日期筛选按包装日期(check_at)，明细含 pack_date 列。
 
 运行：python tests/test_mes_group_tenant.py
@@ -182,11 +182,19 @@ class MesGroupTenantTestCase(unittest.TestCase):
                          {'A', 'B'})
 
     def test_export_has_tenant_column_and_grouped_summary(self):
-        """导出的 CSV 含业体列，汇总区按业体分组。"""
+        """导出的 Excel 含业体列，汇总区按业体分组。"""
+        from io import BytesIO
+        from openpyxl import load_workbook
         resp = self._get(self.client_admin, url=EXPORT_URL)
-        text = resp.get_data(as_text=True)
-        self.assertIn('业体', text.splitlines()[0])
-        self.assertIn('业体,币种,包装数量合计,结算金额合计', text)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('spreadsheetml', resp.content_type)
+        wb = load_workbook(BytesIO(resp.data))
+        ws = wb['结算清单']
+        rows = list(ws.values)
+        self.assertIn('业体', rows[0])
+        flat = [[str(c) for c in row] for row in rows]
+        self.assertTrue(any('业体' in row and '币种' in row and
+                            '包装数量合计' in row for row in flat))
 
 
 if __name__ == '__main__':

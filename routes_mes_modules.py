@@ -1499,14 +1499,16 @@ def _make_upload_view(key):
             return jsonify({'success': False,
                             'message': f'Excel 缺少必需列：{"、".join(missing_cols)}'}), 400
 
-        success, errors = _import_rows(user, cfg, rows, field_to_header, required,
-                                       allow_blank_price=allow_blank_price)
+        success, errors, warnings = _import_rows(
+            user, cfg, rows, field_to_header, required, allow_blank_price=allow_blank_price)
         return jsonify({
             'success': True,
             'imported': len(success),
             'failed': len(errors),
             'errors': errors[:100],       # 最多回传 100 条错误明细
             'error_total': len(errors),
+            'warnings': warnings[:100],   # 非阻断提醒（如品番未登录单价）
+            'warning_total': len(warnings),
         })
 
     view.__name__ = f'{key}_upload'
@@ -1517,12 +1519,14 @@ def _import_rows(user, cfg, rows, field_to_header, required, allow_blank_price=F
     """逐行导入：返回 (成功写入的 dict 列表, 错误明细列表)。"""
     from app_factory import db
     Model = cfg['model_get']()
-    success, errors = [], []
+    success, errors, warnings = [], [], []
     # 同一批次内按 LOT 累加已导入数量：commit 前 SUM 查询看不到未提交行，
     # 需自行累计，避免同文件多行合计超量却逐行校验通过。
     batch_lot_qty = {}
     # 计划登录：同批次已出现的 LOT，用于同文件重复登录去重
     batch_plan_lots = set()
+    # 计划登录：品番单价检查结果缓存 {(pno, tenant): bool}，未登录单价仅告警不阻断
+    plan_price_cache = {}
     # 单价导入：本批次已出现的 (业体, 品番, 生效日期)，防止同文件重复
     batch_price_keys = set()
     # 品质检查：记录本批次涉及 (LOT, 业体)，提交后统一联动计划状态
@@ -1612,6 +1616,16 @@ def _import_rows(user, cfg, rows, field_to_header, required, allow_blank_price=F
                 errors.append({'row': row_no, 'message': msg})
                 continue
             batch_plan_lots.add(lot_no)
+            # 计划登录：品番未登录单价时告警（仍允许导入），避免结算时才发现无价
+            pno = (data.get('pno') or '').strip()
+            cache_key = (pno, tenant or '')
+            if pno and cache_key not in plan_price_cache:
+                price, _eff, _cur = _lot_unit_price(pno, datetime.now().date(), tenant)
+                plan_price_cache[cache_key] = price is not None
+            if pno and not plan_price_cache[cache_key]:
+                warnings.append({'row': row_no,
+                                 'message': f'第 {row_no} 行品番「{pno}」未登录单价，'
+                                            f'请先到「单价登陆」页面登录后再结算'})
 
         try:
             record = Model()
@@ -1652,7 +1666,7 @@ def _import_rows(user, cfg, rows, field_to_header, required, allow_blank_price=F
             for lot_no, lot_tenant in quality_lots.items():
                 _sync_plan_status(lot_no, lot_tenant)
             db.session.commit()
-    return success, errors
+    return success, errors, warnings
 
 
 def _fill_upload_defaults(key, record, data):
@@ -2252,6 +2266,27 @@ def plan_lot_lookup():
     return _make_lot_lookup_view('can_mes_plan', with_price_check=True)()
 
 
+def plan_price_check():
+    """GET /mes/api/plan/price_check?pno=xxx&tenant=yyy&date=YYYY-MM-DD
+
+    检查品番是否已登录单价：供计划登录「手动新增」弹窗保存前提醒，
+    未登录也允许继续登录（仅告警，不阻断）。
+    """
+    user, err = _require_perm('can_mes_plan')
+    if err:
+        return err
+    pno = (request.args.get('pno') or '').strip()
+    if not pno:
+        return jsonify({'success': False, 'message': '品番不能为空'}), 400
+    tenant = (request.args.get('tenant') or request.args.get('customer') or '').strip()
+    if not getattr(user, 'is_admin', False):
+        tenant = _target_tenant(user, PAGES['plan'], {'customer': tenant}) or ''
+    on_date = _to_date(request.args.get('date')) or datetime.now().date()
+    price, eff, currency = _lot_unit_price(pno, on_date, tenant)
+    return jsonify({'success': True, 'registered': price is not None,
+                    'effective_date': eff, 'currency': currency})
+
+
 def production_lot_lookup():
     """GET /mes/api/production/lot_lookup?lot_no=xxx&date=YYYY-MM-DD 生产入库用 LOT 反查。
 
@@ -2779,10 +2814,13 @@ mes_mod_bp.add_url_rule(
     '/quality/mobile', endpoint='quality_mobile_page',
     view_func=_make_mobile_page_view('quality'), methods=['GET'])
 
-# 计划登录专属：LOT 反查 + 业体主数据
+# 计划登录专属：LOT 反查 + 单价提醒 + 业体主数据
 mes_mod_bp.add_url_rule(
     '/api/plan/lot_lookup', endpoint='plan_lot_lookup',
     view_func=plan_lot_lookup, methods=['GET'])
+mes_mod_bp.add_url_rule(
+    '/api/plan/price_check', endpoint='plan_price_check',
+    view_func=plan_price_check, methods=['GET'])
 mes_mod_bp.add_url_rule(
     '/api/production/lot_suggestions', endpoint='production_lot_suggestions',
     view_func=production_lot_suggestions, methods=['GET'])

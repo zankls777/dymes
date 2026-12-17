@@ -537,6 +537,25 @@
                 remark: document.getElementById('f-remark').value.trim()
             };
             if (!payload.plan_date || !payload.pno) { alert('计划日期与品番为必填项'); return; }
+            // 品番未登录单价时提醒，但允许继续登录（与扫码区阻断策略不同）
+            checkPriceAndSave(payload, id);
+        }
+
+        function checkPriceAndSave(payload, id) {
+            const qs = new URLSearchParams({pno: payload.pno, date: payload.plan_date});
+            if (payload.customer) qs.set('tenant', payload.customer);
+            fetch('/mes/api/plan/price_check?' + qs.toString())
+                .then(r => r.json())
+                .then(res => {
+                    if (res && res.success && !res.registered) {
+                        if (!confirm(`品番「${payload.pno}」未登录单价，仍要继续登录计划吗？\n（结算前请到「单价登陆」页面补录该品番单价）`)) return;
+                    }
+                    doSave(payload, id);
+                })
+                .catch(() => doSave(payload, id));   // 检查接口异常不阻断登录
+        }
+
+        function doSave(payload, id) {
             fetch(id ? (API + '/' + id) : API, {
                 method: id ? 'PUT' : 'POST',
                 headers: {'Content-Type': 'application/json'},
@@ -625,6 +644,10 @@
                     if (res.errors && res.errors.length) {
                         msg += '\n\n失败明细（前 ' + res.errors.length + ' 条）：\n'
                              + res.errors.map(e => `第 ${e.row} 行：${e.message}`).join('\n');
+                    }
+                    if (res.warnings && res.warnings.length) {
+                        msg += '\n\n单价提醒（前 ' + res.warnings.length + ' 条，仍已成功导入）：\n'
+                             + res.warnings.map(w => `第 ${w.row} 行：${w.message}`).join('\n');
                     }
                     alert(msg);
                     load(1);
