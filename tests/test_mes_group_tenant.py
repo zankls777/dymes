@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""MES 结算清单业体区分回归测试。
+"""MES结算业体区分回归测试。
 
 覆盖：
 1) 明细行携带计划登录业体（跨期也能取到）；
 2) 按业体筛选只返回对应业体明细；
 3) 非管理员账号只能看到本业体数据（多业体 tenant_scope 同样生效）；
 4) 汇总按「业体 + 币种」分组，不同业体分开计费；
-5) 导出 CSV 表头含业体列，汇总区也按业体分组。
+5) 导出 CSV 表头含业体列，汇总区也按业体分组；
+6) 日期筛选按包装日期(check_at)，明细含 pack_date 列。
 
 运行：python tests/test_mes_group_tenant.py
 """
@@ -82,6 +83,9 @@ class MesGroupTenantTestCase(unittest.TestCase):
                          pno='P-A', lot_no='LOT-A', check_qty=10, operator='op', tenant='A'),
             QualityCheck(check_date=d12, check_at=datetime(2026, 12, 10, 11, 0),
                          pno='P-B', lot_no='LOT-B', check_qty=20, operator='op', tenant='B'),
+            # 检查日期在 11 月，但包装日期(check_at)在 12-11：验证按包装日期筛选
+            QualityCheck(check_date=d11, check_at=datetime(2026, 12, 11, 9, 0),
+                         pno='P-C', lot_no='LOT-C', check_qty=5, operator='op', tenant='A'),
         ])
         db.session.commit()
 
@@ -132,6 +136,18 @@ class MesGroupTenantTestCase(unittest.TestCase):
         self.assertEqual(rows[('P-A', 'LOT-A')]['tenant'], 'A')
         self.assertEqual(rows[('P-A', 'LOT-A')]['plan_qty'], 100)
         self.assertEqual(rows[('P-B', 'LOT-B')]['tenant'], 'B')
+
+    def test_pack_date_filter_uses_check_at(self):
+        """日期筛选按包装日期(check_at)，明细含 pack_date 列。"""
+        # 12-10 区间不应含包装日期为 12-11 的 P-C
+        rows10 = self._get(self.client_admin).get_json()['items']
+        self.assertNotIn('P-C', {r['pno'] for r in rows10})
+        # 12-11 区间应命中 P-C，且 pack_date 按 check_at 的日期时间展示
+        data = self._get(self.client_admin, date_from='2026-12-11',
+                         date_to='2026-12-11').get_json()
+        rows = {r['pno']: r for r in data['items']}
+        self.assertIn('P-C', rows)
+        self.assertTrue(rows['P-C']['pack_date'].startswith('2026-12-11'))
 
     def test_tenant_filter(self):
         """按业体筛选只返回对应业体数据。"""

@@ -48,7 +48,7 @@ MODULES = [
     ('defective_login', '不良品登录', 265),
     ('defective_export', '不良品清单导出', 266),
     ('nas_file_search', 'NAS文件搜索', 270),
-    ('mes_group', 'MES分组', 280),
+    ('mes_group', 'MES结算', 280),
     ('mes_plan', '计划登录', 290),
     ('mes_production', '生产入库', 300),
     ('mes_quality', '品质检查(包装)', 310),

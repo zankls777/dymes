@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""MES 结算清单模块蓝图（原「MES 分组」页面改造而来）
+"""MES结算模块蓝图（原「MES 分组」页面改造而来）
 
 功能：列出指定区间内作业的品番 / LOT / 作业者 / 计划数量 / 作业数量(生产入库) /
-包装数量与包装时间(品质检查)，并显示单价与结算金额。
+包装数量与包装日期(品质检查)，并显示单价与结算金额。
 
 数据关联键：品番(pno) + LOT(lot_no) + 作业者(operator)。
     - 作业者：同一品番+LOT 下不同作业者单独成行，不合并
     - 计划数量：plan_login.plan_qty
     - 作业数量：production_inbound.inbound_qty 汇总（按作业者）
-    - 包装数量/时间：每条 quality_check 记录独立成行，不跨记录/包装日期合并
+    - 包装数量/日期：每条 quality_check 记录独立成行，不跨记录/包装日期合并；
+      日期区间按包装日期(check_at，为空回退 check_date)筛选
     - 单价倍数：按 作业者 + 包装日期 + 品番 匹配 PriceMultiplier，无匹配按 1.0
     - 最终单价：品番基价 × 单价倍数；结算 = 包装数量 × 最终单价
 
@@ -134,7 +135,7 @@ def group_page():
 
     resp = make_response(render_template(
         'mes_group.html',
-        page_title='MES 结算清单',
+        page_title='MES结算',
         can_download=_has_perm(user, PERM_DOWNLOAD),
         can_unmask=_has_perm(user, PERM_UNMASK),   # 单价/金额是否可见（否则前端打码）
     ))
@@ -264,41 +265,43 @@ def _prod_group(date_from, date_to):
 def _pack_records(date_from, date_to, pack_from=None, pack_to=None):
     """取品质检查(包装)记录，每条记录独立返回，不合并。
 
-    返回 [(记录, 包装时间 datetime 或 None), ...]，按包装时间升序。
-    日期区间按 check_date 过滤；包装时间区间按 check_at 过滤，
-    check_at 为空时回退 check_date 当天 00:00。
+    返回 [(记录, 包装日期 date 或 None), ...]，按包装日期升序。
+    日期区间按包装日期过滤：优先 check_at 的日期，为空回退 check_date。
     """
     from models.quality_check import QualityCheck
 
     q = QualityCheck.query
-    if date_from:
-        q = q.filter(QualityCheck.check_date >= date_from)
-    if date_to:
-        q = q.filter(QualityCheck.check_date <= date_to)
     q = q.order_by(QualityCheck.check_date.asc(), QualityCheck.check_at.asc(),
                    QualityCheck.id.asc())
 
-    # 上界为整点时补到 59 秒，避免漏掉同一分钟内的记录
-    end = pack_to
-    if end and end.second == 0 and end.microsecond == 0:
-        end = end.replace(second=59)
+    # 包装日期上界为整点时补到当天 23:59:59，避免漏掉同一天的记录
+    end_dt = None
+    if pack_to:
+        end_dt = pack_to
+        if end_dt.second == 0 and end_dt.microsecond == 0 and end_dt.hour == 0 and end_dt.minute == 0:
+            end_dt = end_dt.replace(hour=23, minute=59, second=59)
 
     result = []
     for rec in q.all():
-        if rec.check_at:
-            pack_dt = rec.check_at
-        elif rec.check_date:
-            pack_dt = datetime.combine(rec.check_date, datetime.min.time())
-        else:
-            pack_dt = None
-        if pack_from or end:
+        # 包装日期：优先 check_at 的日期，缺失回退 check_date
+        pack_date = rec.check_at.date() if rec.check_at else (
+            rec.check_date if rec.check_date else None)
+        if date_from and (pack_date is None or pack_date < date_from):
+            continue
+        if date_to and (pack_date is None or pack_date > date_to):
+            continue
+        if pack_from or end_dt:
+            # 兼容旧的精确包装时间筛选参数（页面已取消，保留给历史链接/导出）
+            pack_dt = rec.check_at or (
+                datetime.combine(rec.check_date, datetime.min.time())
+                if rec.check_date else None)
             if pack_dt is None:
                 continue
             if pack_from and pack_dt < pack_from:
                 continue
-            if end and pack_dt > end:
+            if end_dt and pack_dt > end_dt:
                 continue
-        result.append((rec, pack_dt))
+        result.append((rec, pack_date))
     return result
 
 
@@ -419,7 +422,7 @@ def _build_settlement(date_from, date_to, operator=None,
             'pno': pno, 'lot_no': lot, 'operator': op,
             'tenant': row_tenant,
             'lot_qty': plan_qty, 'plan_qty': plan_qty,
-            'work_qty': 0, 'pack_qty': 0, 'pack_time': '',
+            'work_qty': 0, 'pack_qty': 0, 'pack_date': '',
             'price': round(base_price, 4) if base_price else '',
             'multiplier': 1.0 if base_price else '',
             'final_price': round(base_price, 4) if base_price else '',
@@ -430,7 +433,7 @@ def _build_settlement(date_from, date_to, operator=None,
     packed_keys = set()   # 已有包装记录的 (品番,LOT,作业者)
 
     # 1) 包装记录逐条成行：数量/时间/倍数均取该条记录，不合并
-    for rec, pack_dt in pack_records:
+    for rec, pack_dt in pack_records:  # pack_dt 即包装日期（date）
         pno = (rec.pno or '').strip()
         lot = (rec.lot_no or '').strip()
         op = (rec.operator or '').strip()
@@ -439,13 +442,16 @@ def _build_settlement(date_from, date_to, operator=None,
         row = _base_row(pno, lot, op)
         base_price = float(row['price']) if row['price'] != '' else 0.0
         # 包装日期用于匹配倍数：优先 check_at 的日期，缺失回退 check_date
-        on_date = pack_dt.date() if pack_dt else rec.check_date
+        on_date = pack_dt or rec.check_date
         multiplier = _match_multiplier(op, on_date, pno)
         final_price = round(base_price * multiplier, 4) if base_price else 0.0
         pack_qty = int(rec.check_qty or 0)
+        # 包装日期按 YYYY-MM-DD 展示；check_at 含时分，保留完整时间便于核对
+        pack_date = (rec.check_at.strftime('%Y-%m-%d %H:%M') if rec.check_at else
+                     (rec.check_date.strftime('%Y-%m-%d') if rec.check_date else ''))
         row.update({
             'pack_qty': pack_qty,
-            'pack_time': pack_dt.strftime('%Y-%m-%d %H:%M') if pack_dt else '',
+            'pack_date': pack_date,
             'multiplier': round(multiplier, 4) if base_price else '',
             'final_price': round(final_price, 4) if final_price else '',
             'amount': (round(pack_qty * final_price, 2)
@@ -477,9 +483,9 @@ def _build_settlement(date_from, date_to, operator=None,
             continue
         rows.append(_base_row(pno, lot, ''))
 
-    # 排序：品番 -> LOT -> 已包装在前按包装时间升序 -> 作业者
-    rows.sort(key=lambda r: (r['pno'], r['lot_no'], r['pack_time'] == '',
-                             r['pack_time'] or '', r['operator']))
+    # 排序：品番 -> LOT -> 已包装在前按包装日期升序 -> 作业者
+    rows.sort(key=lambda r: (r['pno'], r['lot_no'], r['pack_date'] == '',
+                             r['pack_date'] or '', r['operator']))
 
     # 同一 LOT 仅首行展示 LOT数量/计划数量/备注；
     # 同一 品番+LOT+作业者 仅首行展示生产数量
@@ -636,7 +642,7 @@ _EXPORT_HEADERS = [
     ('tenant', '业体'), ('pno', '品番'), ('lot_no', 'LOT'),
     ('lot_qty', 'LOT数量'), ('plan_qty', '计划数量'),
     ('operator', '作业者'), ('work_qty', '生产数量'), ('pack_qty', '包装数量'),
-    ('pack_time', '包装时间'),
+    ('pack_date', '包装日期'),
     ('price', '单价'), ('multiplier', '单价倍数'), ('final_price', '最终单价'),
     ('amount', '结算'), ('remark', '备注'),
 ]

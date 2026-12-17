@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
-    <title>{{ page_title or 'MES 结算清单' }}</title>
+    <title>{{ page_title or 'MES结算' }}</title>
     <link href="../static/css/bootstrap.min.css" rel="stylesheet">
     <link href="../static/css/font-awesome.min.css" rel="stylesheet">
     {% include '_styles.html' %}
@@ -30,7 +30,7 @@
                 <div class="card">
                     <div class="card-header">
                         <div class="d-flex justify-content-between align-items-center">
-                            <h5 class="card-title mb-0">{{ page_title or 'MES 结算清单' }}</h5>
+                            <h5 class="card-title mb-0">{{ page_title or 'MES结算' }}</h5>
                             <div class="d-flex gap-2">
                                 {% if can_download %}
                                 <button type="button" class="btn btn-warning" id="btn-export">
@@ -41,23 +41,15 @@
                         </div>
                     </div>
                     <div class="card-body">
-                        <!-- 筛选：日期区间 + 包装时间区间 + 关键字 + 作业者 + 业体 -->
+                        <!-- 筛选：包装日期区间 + 关键字 + 作业者 + 业体 -->
                         <div class="row mb-3 g-2 align-items-end">
                             <div class="col-md-2">
-                                <label class="form-label small mb-1">开始日期</label>
+                                <label class="form-label small mb-1">包装日期起</label>
                                 <input type="date" class="form-control" id="date-from">
                             </div>
                             <div class="col-md-2">
-                                <label class="form-label small mb-1">结束日期</label>
+                                <label class="form-label small mb-1">包装日期止</label>
                                 <input type="date" class="form-control" id="date-to">
-                            </div>
-                            <div class="col-md-2">
-                                <label class="form-label small mb-1">包装开始时间</label>
-                                <input type="datetime-local" class="form-control" id="pack-from">
-                            </div>
-                            <div class="col-md-2">
-                                <label class="form-label small mb-1">包装结束时间</label>
-                                <input type="datetime-local" class="form-control" id="pack-to">
                             </div>
                             <div class="col-md-2">
                                 <label class="form-label small mb-1">品番 / LOT</label>
@@ -98,7 +90,7 @@
                                         <th>作业者</th>
                                         <th class="text-end">生产数量</th>
                                         <th class="text-end">包装数量</th>
-                                        <th class="text-nowrap">包装时间</th>
+                                        <th class="text-nowrap">包装日期</th>
                                         <th class="text-end">单价</th>
                                         <th class="text-end">单价倍数</th>
                                         <th class="text-end">最终单价</th>
@@ -180,15 +172,11 @@
             const qs = new URLSearchParams();
             const df = document.getElementById('date-from').value;
             const dt = document.getElementById('date-to').value;
-            const pf = document.getElementById('pack-from').value;   // 包装时间区间下界
-            const pt = document.getElementById('pack-to').value;     // 包装时间区间上界
             const kw = document.getElementById('filter-keyword').value.trim();
             const op = document.getElementById('filter-operator').value.trim();
             const te = document.getElementById('filter-tenant').value.trim();
             if (df) qs.set('date_from', df);
             if (dt) qs.set('date_to', dt);
-            if (pf) qs.set('pack_from', pf);
-            if (pt) qs.set('pack_to', pt);
             if (kw) qs.set('keyword', kw);
             if (op) qs.set('operator', op);   // 作业者精确筛选
             if (te) qs.set('tenant', te);     // 业体精确筛选
@@ -245,7 +233,7 @@
                 <td>${r.operator ? esc(r.operator) : '<span class="text-muted">-</span>'}</td>
                 <td class="text-end">${fmtNum(r.work_qty)}</td>
                 <td class="text-end">${fmtNum(r.pack_qty)}</td>
-                <td class="text-nowrap">${r.pack_time ? esc(r.pack_time) : '-'}</td>
+                <td class="text-nowrap">${r.pack_date ? esc(r.pack_date) : '-'}</td>
                 <td class="text-end">${CAN_UNMASK ? renderMoney(r.price) : maskCell()}</td>
                 <td class="text-end">${CAN_UNMASK ? renderMoney(r.multiplier) : maskCell()}</td>
                 <td class="text-end">${CAN_UNMASK ? renderMoney(r.final_price) : maskCell()}</td>
@@ -303,15 +291,11 @@
         document.getElementById('filter-keyword').addEventListener('keydown', e => { if (e.key === 'Enter') load(); });
         document.getElementById('date-from').addEventListener('change', load);
         document.getElementById('date-to').addEventListener('change', load);
-        document.getElementById('pack-from').addEventListener('change', load);
-        document.getElementById('pack-to').addEventListener('change', load);
         document.getElementById('filter-operator').addEventListener('change', load);
         document.getElementById('filter-tenant').addEventListener('change', load);
         document.getElementById('btn-reset').addEventListener('click', () => {
             document.getElementById('date-from').value = '';
             document.getElementById('date-to').value = '';
-            document.getElementById('pack-from').value = '';
-            document.getElementById('pack-to').value = '';
             document.getElementById('filter-keyword').value = '';
             document.getElementById('filter-operator').value = '';
             document.getElementById('filter-tenant').value = '';
