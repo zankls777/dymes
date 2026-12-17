@@ -42,6 +42,9 @@ MODULES = [
     ('hissmes_stock', '资材在库', 237),
     ('hissmes_product', '完成品在库查询', 238),
     ('hissmes_supplier', '切压投入指示', 239),
+    ('hissmes_unplanned', '计划外产品出入库', 241),
+    ('hissmes_mt_outhouse', '资材出入库', 242),
+    ('hissmes_package_result', '包装实际查询', 243),
     ('inventory_login', '盘点数据登录', 240),
     ('inventory_check', '盘点实查', 250),
     ('inventory_summary', '盘点数据汇总', 260),
@@ -234,6 +237,18 @@ PERMISSION_CATALOG = [
     # ---------- 切压投入指示（HISSMES 实时查询） ----------
     _p('can_hissmes_supplier', '切压投入指示页面访问', 'hissmes_supplier', 'page', 10),
     _p('can_hissmes_supplier_export', '导出切压投入指示清单', 'hissmes_supplier', 'action', 20),
+
+    # ---------- 计划外产品出入库（HISSMES 实时查询） ----------
+    _p('can_hissmes_unplanned', '计划外产品出入库页面访问', 'hissmes_unplanned', 'page', 10),
+    _p('can_hissmes_unplanned_export', '导出计划外产品出入库清单', 'hissmes_unplanned', 'action', 20),
+
+    # ---------- 资材出入库（HISSMES 实时查询） ----------
+    _p('can_hissmes_mt_outhouse', '资材出入库页面访问', 'hissmes_mt_outhouse', 'page', 10),
+    _p('can_hissmes_mt_outhouse_export', '导出资材出入库清单', 'hissmes_mt_outhouse', 'action', 20),
+
+    # ---------- 包装实际查询（HISSMES 实时查询） ----------
+    _p('can_hissmes_package_result', '包装实际查询页面访问', 'hissmes_package_result', 'page', 10),
+    _p('can_hissmes_package_result_export', '导出包装实际查询清单', 'hissmes_package_result', 'action', 20),
 
     # ---------- 出入库管理 ----------
     _p('can_inventory_stock_mobile', '出入库管理页面访问', 'inventory_stock_mobile', 'page', 10),

@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
+    <title>资材出入库 - 大焱资料管理系统</title>
+    <link href="{{ url_for('static', filename='css/bootstrap.min.css') }}" rel="stylesheet">
+    <link href="{{ url_for('static', filename='css/font-awesome.min.css') }}" rel="stylesheet">
+    {% include '_styles.html' %}
+    <style>
+        body { background: #f5f7fb; }
+        .card { margin-bottom: 14px; border: 1px solid #e3e8ef; border-radius: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+        .page-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+        .page-head h5 { margin: 0; font-weight: 700; }
+        .filter-label { font-size: 0.78rem; color: #334155; margin: 0; white-space: nowrap; }
+        .form-control, .form-select { font-size: 0.86rem; }
+        .filter-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+        .filter-col { flex: 1 1 320px; min-width: 280px; display: flex; flex-direction: column; gap: 6px; }
+        .filter-row { display: grid; grid-template-columns: 122px 1fr; align-items: center; gap: 8px; }
+        .filter-row .form-control, .filter-row .form-select { height: 30px; padding: 2px 8px; }
+        .table { width: 100%; }
+        .table thead th { white-space: nowrap; background: #1f3864; color: #fff; font-size: 12px; padding: 0.35rem 0.45rem; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; }
+        .table thead th .sort-mark { color: #b8c4da; font-size: 10px; margin-left: 4px; }
+        .table tbody td { font-size: 12px; padding: 0.3rem 0.45rem; vertical-align: middle; white-space: nowrap; }
+        .table tbody tr:nth-child(even) td { background: #fafbfe; }
+        .table tbody tr:hover td { background: #eff5ff; }
+        .num { font-family: Consolas, monospace; }
+        .pno { font-weight: 700; font-family: Consolas, monospace; }
+        .table-wrap { width: 100%; overflow: auto; max-height: calc(100vh - 360px); border: 1px solid #eef2f7; border-radius: 8px; }
+        .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+        .status-line { font-size: 0.82rem; color: #6c757d; }
+        .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #c7d2fe; border-top-color: #1d4ed8; border-radius: 50%; animation: sp .7s linear infinite; vertical-align: -2px; }
+        @keyframes sp { to { transform: rotate(360deg); } }
+        .empty { padding: 48px; text-align: center; color: #8794a6; }
+        .stat-chip { display: inline-flex; align-items: center; gap: 4px; background: #eef3ff; color: #1d4ed8; border-radius: 999px; padding: 2px 10px; font-size: 0.78rem; font-weight: 600; }
+        .chip-ok { background: #ecfdf5; color: #047857; }
+        .chip-warn { background: #fffbeb; color: #b45309; }
+        .chip-err { background: #fef2f2; color: #b91c1c; }
+        .ticket-banner { border-radius: 8px; padding: 8px 12px; font-size: 0.85rem; margin-bottom: 10px; display: none; }
+        .ticket-banner.show { display: block; }
+        .ticket-banner.warn { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
+        .ticket-banner.err { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; }
+        .err-box { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; border-radius: 8px; padding: 8px 12px; font-size: 0.85rem; margin-bottom: 10px; white-space: pre-wrap; }
+    </style>
+</head>
+<body>
+    {% include '_navbar.html' %}
+
+    <div class="container-fluid mt-4">
+        <div class="page-head">
+            <h5><i class="fa fa-truck me-2 text-primary"></i>资材出入库 <small class="text-muted" style="font-size:0.78rem;font-weight:400">（HISSMES HIMAT 实时查询 · BizMat.SelectMTOuthouse）</small></h5>
+            <div class="d-flex gap-2">
+                {% if can_export %}
+                <button class="btn btn-success btn-sm" id="btnExport" disabled>
+                    <i class="fa fa-file-excel-o me-1"></i>导出 Excel
+                </button>
+                {% endif %}
+                {% if can_manage_token %}
+                <button class="btn btn-outline-primary btn-sm" id="btnTokenMgr" data-bs-toggle="modal" data-bs-target="#tokenModal">
+                    <i class="fa fa-key me-1"></i>票据管理
+                </button>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- 搜索筛选栏（按截图三列布局） -->
+        <div class="card">
+            <div class="card-body">
+                <div class="filter-grid">
+                    <!-- 左列 -->
+                    <div class="filter-col">
+                        <div class="filter-row">
+                            <label class="filter-label">生产工厂</label>
+                            <select class="form-select" id="fSite"{% if not can_switch_factory %} disabled title="无切换工厂权限，已固定为青岛工厂"{% endif %}></select>
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">期间（开始）</label>
+                            <input type="date" class="form-control" id="fDateFrom">
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">期间（终于）</label>
+                            <input type="date" class="form-control" id="fDateTo">
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">仓库</label>
+                            <select class="form-select" id="fWarehouse">
+                                <option value="">[ALL]</option>
+                            </select>
+                        </div>
+                    </div>
+                    <!-- 中列 -->
+                    <div class="filter-col">
+                        <div class="filter-row">
+                            <label class="filter-label">供给业体</label>
+                            <select class="form-select" id="fSupplier">
+                                <option value="">[ALL]</option>
+                            </select>
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">入出库类型 CODE</label>
+                            <select class="form-select" id="fInOutType">
+                                <option value="">[ALL]</option>
+                            </select>
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">对象号机</label>
+                            <select class="form-select" id="fMachine">
+                                <option value="">[ALL]</option>
+                            </select>
+                        </div>
+                    </div>
+                    <!-- 右列 -->
+                    <div class="filter-col">
+                        <div class="filter-row">
+                            <label class="filter-label">目标事业场</label>
+                            <select class="form-select" id="fTargetSite">
+                                <option value="">[ALL]</option>
+                            </select>
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">京信PNO</label>
+                            <input class="form-control" id="fKscPno" placeholder="如 GDS02-00053">
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">LOT NO</label>
+                            <input class="form-control" id="fLotNo" placeholder="如 261207">
+                        </div>
+                        <div class="filter-row">
+                            <label class="filter-label">&nbsp;</label>
+                            <label class="d-flex align-items-center gap-2 mb-0" style="font-size:0.82rem;color:#334155">
+                                <input type="checkbox" id="fLike" checked> Like（模糊匹配）
+                            </label>
+                        </div>
+                    </div>
+                </div>
+                <div class="d-flex gap-2 align-items-center mt-3 flex-wrap">
+                    <button class="btn btn-primary btn-sm" id="btnQuery"><i class="fa fa-search me-1"></i>查询</button>
+                    <button class="btn btn-outline-secondary btn-sm" id="btnReset">重置</button>
+                    <span class="status-line" id="statusLine">请设置筛选条件后点击查询</span>
+                    <span class="ms-auto" id="chips"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 结果清单 -->
+        <div class="card">
+            <div class="card-body">
+                <div class="toolbar">
+                    <input class="form-control" id="rowSearch" placeholder="在结果中搜索…" style="width:240px">
+                    <select class="form-select" id="pageSize" style="width:auto">
+                        <option value="50">50 行/页</option>
+                        <option value="100" selected>100 行/页</option>
+                        <option value="500">500 行/页</option>
+                        <option value="0">全部</option>
+                    </select>
+                    <span class="ms-auto status-line" id="rowCount"></span>
+                </div>
+                <div class="ticket-banner" id="ticketBanner"></div>
+                <div class="err-box" id="errBox" style="display:none"></div>
+                <div class="table-wrap" id="tableWrap"><div class="empty">请设置筛选条件后点击查询</div></div>
+                <div class="d-flex align-items-center gap-2 mt-2 flex-wrap" id="pager"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 票据管理模态框 -->
+    <div class="modal fade" id="tokenModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title"><i class="fa fa-key me-2 text-primary"></i>HISSMES 票据管理</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="filter-label">当前票据来源</label>
+                        <div><span id="tkSource" class="badge bg-secondary">—</span></div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="filter-label">当前票据（脱敏）</label>
+                        <div class="form-control" style="background:#f8f9fa;font-family:Consolas,monospace;word-break:break-all" id="tkPreview">—</div>
+                        <div class="status-line mt-1" id="tkUpdated"></div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="filter-label">HAR 兜底</label>
+                        <div class="status-line" id="tkHar">—</div>
+                    </div>
+                    <hr>
+                    <div class="mb-2">
+                        <label class="filter-label">更换票据（粘贴新的 FoxRest-Authenticate 值）</label>
+                        <textarea class="form-control" id="tkNewToken" rows="3" placeholder="ENCYPTED__..." style="font-family:Consolas,monospace;font-size:0.8rem"></textarea>
+                    </div>
+                    <div class="status-line" id="tkMsg" style="min-height:18px"></div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-outline-danger btn-sm" id="tkClear">清除（回退 HAR）</button>
+                    <button class="btn btn-primary btn-sm" id="tkSave">保存并生效</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}"></script>
+    <script>
+    (function () {
+        'use strict';
+        // 是否拥有切换查询工厂权限（无权限时固定青岛工厂=4，与后端 _hissmes_guard_site 一致）
+        var CAN_SWITCH_FACTORY = {{ 'true' if can_switch_factory else 'false' }};
+        // 字段 → 中文表头（与后端 MT_OUTHOUSE_LABELS 保持一致）
+        var LABELS = {
+            IDX:'序号', MesSiteCode:'工厂编码', MesSiteName:'生产工厂名', OutHouseDate:'出库日期',
+            InOutTypeCode:'入出库类型 CODE', CompKind:'部品种类', KSCPNo:'品番',
+            WarehouseCode:'仓库', LocationCode:'装载位置', LotNo:'LOT NO', MachineCode:'对象号机',
+            Qty:'数量', TargetSiteCode:'目标事业场', VendorCode:'业体代码', VendorPNo:'业体PNo',
+            StandardUnit:'基准单位', UintPrice:'单价', Amt:'金额', CurrencyUnit:'货币单位',
+            Remark:'备注', BoxBarCode:'盒子条形码', OuthouseOrderNo:'出库单号', Worker:'工作者',
+            PONo:'PO NO', InvoiceNo:'发票号', IsDeparted:'是否已出厂',
+            QtyOriginal:'原始数量', QtyLimit:'数量上限',
+            INSERT_DATE:'创建时间', INSERT_ID:'创建者', UPDATE_DATE:'更新时间', UPDATE_ID:'更新者'
+        };
+        var labelOf = function (f) { return LABELS[f] || f; };
+        // 隐藏内部/管理列，原始行数据保持不变，不影响排序、搜索与导出
+        var HIDDEN_COLS = {
+            IDX:true, MesSiteCode:true, BoxBarCode:true, OuthouseOrderNo:true, Worker:true,
+            PONo:true, InvoiceNo:true, IsDeparted:true, QtyOriginal:true, QtyLimit:true,
+            INSERT_DATE:true, INSERT_ID:true, UPDATE_DATE:true, UPDATE_ID:true
+        };
+        var NUM_COLS = { Qty:true, UintPrice:true, Amt:true };
+
+        var state = { columns: [], rows: [], view: [], page: 1, pageSize: 100, kw: '', sortCol: -1, sortDir: 1 };
+
+        function $(id) { return document.getElementById(id); }
+        function esc(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+        function todayStr() { var d = new Date(); var m = String(d.getMonth()+1).padStart(2,'0'); var day = String(d.getDate()).padStart(2,'0'); return d.getFullYear()+'-'+m+'-'+day; }
+
+        function filterParams() {
+            return {
+                site: $('fSite').value,
+                date_from: $('fDateFrom').value,
+                date_to: $('fDateTo').value,
+                warehouse: $('fWarehouse').value,
+                inout_type: $('fInOutType').value,
+                machine: $('fMachine').value,
+                target_site: $('fTargetSite').value,
+                ksc_pno: $('fKscPno').value.trim(),
+                lot_no: $('fLotNo').value.trim(),
+                like: $('fLike').checked ? '1' : '0'
+            };
+        }
+        function paramString() {
+            var p = filterParams(), parts = [];
+            for (var k in p) {
+                if (k === 'like') { parts.push('like=' + p[k]); continue; }
+                if (p[k] !== '' && p[k] != null) parts.push(k + '=' + encodeURIComponent(p[k]));
+            }
+            return parts.join('&');
+        }
+
+        function setStatus(html, busy) {
+            $('statusLine').innerHTML = (busy ? '<span class="spinner"></span> ' : '') + html;
+            $('btnQuery').disabled = !!busy;
+            if ($('btnExport')) $('btnExport').disabled = !!busy || !state.rows.length;
+        }
+
+        function runQuery() {
+            setStatus('正在查询 HISSMES HIMAT…', true);
+            $('errBox').style.display = 'none';
+            fetch('/hissmes/mt_outhouse/data?' + paramString(), { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (data) { renderResult(data); })
+                .catch(function (e) {
+                    $('errBox').style.display = 'block';
+                    $('errBox').textContent = '请求失败：' + e;
+                    setStatus('查询失败', false);
+                });
+        }
+
+        function showTicketBanner(ts, msg) {
+            var b = $('ticketBanner');
+            b.className = 'ticket-banner';
+            if (ts === 'carried') { return; }
+            b.classList.add('show');
+            var tip = msg || '请在已登录的 HISSMES 页面重新抓包，更新 HAR 文件，或设置环境变量 HISSMES_AUTH_TOKEN。';
+            if (ts === 'carried_anon') {
+                b.classList.add('warn');
+                b.innerHTML = '<i class="fa fa-exclamation-triangle me-1"></i>票据已携带但服务端未识别操作账号（疑似过期），审计将无法追溯。' + esc(tip);
+            } else {
+                b.classList.add('err');
+                b.innerHTML = '<i class="fa fa-times-circle me-1"></i>' + (ts === 'expired' ? '票据已过期' : '未获取到票据') + '，服务端无法记录操作账号。' + esc(tip);
+            }
+        }
+
+        function renderResult(data) {
+            if (!data.ok) {
+                state.columns = []; state.rows = [];
+                $('errBox').style.display = 'block';
+                $('errBox').textContent = data.error || '查询失败';
+                $('tableWrap').innerHTML = '<div class="empty">查询失败</div>';
+                $('pager').innerHTML = ''; $('rowCount').textContent = ''; $('chips').innerHTML = '';
+                showTicketBanner(data.ticket_status, data.error);
+                setStatus('查询失败', false);
+                return;
+            }
+            state.columns = data.columns || [];
+            state.rows = data.rows || [];
+            state.page = 1; state.kw = ''; state.sortCol = -1; $('rowSearch').value = '';
+            renderTable();
+            var si = data.server_info || {};
+            var chips = [];
+            chips.push('<span class="stat-chip">返回 ' + data.row_count + ' 行</span>');
+            var ts = data.ticket_status || 'missing';
+            if (ts === 'carried') {
+                chips.push('<span class="stat-chip chip-ok"><i class="fa fa-shield"></i> 票据已携带' + (data.user_id ? '（' + esc(data.user_id) + '）' : '') + '</span>');
+            } else if (ts === 'carried_anon') {
+                chips.push('<span class="stat-chip chip-warn"><i class="fa fa-exclamation-triangle"></i> 票据未识别账号</span>');
+            } else {
+                chips.push('<span class="stat-chip chip-err"><i class="fa fa-times-circle"></i> 票据' + (ts === 'expired' ? '已过期' : '缺失') + '</span>');
+            }
+            if (data.user_id) chips.push('<span class="stat-chip">账号 ' + esc(data.user_id) + '</span>');
+            chips.push('<span class="stat-chip">服务端 ' + data.elapsed + 'ms</span>');
+            if (data.log_id) chips.push('<span class="stat-chip">logId ' + esc(data.log_id) + '</span>');
+            if (si.machineName) chips.push('<span class="stat-chip">' + esc(si.machineName) + ' / ' + esc(si.ip || '') + '</span>');
+            $('chips').innerHTML = chips.join(' ');
+            showTicketBanner(ts, data.error);
+            setStatus('查询完成', false);
+        }
+
+        function computeView() {
+            var kw = state.kw.trim().toLowerCase();
+            var idx = state.rows.map(function (_, i) { return i; });
+            if (kw) {
+                idx = idx.filter(function (i) {
+                    return state.rows[i].some(function (v) {
+                        return String(v == null ? '' : v).toLowerCase().indexOf(kw) >= 0;
+                    });
+                });
+            }
+            if (state.sortCol >= 0) {
+                var c = state.sortCol, dir = state.sortDir;
+                idx.sort(function (a, b) {
+                    var va = state.rows[a][c], vb = state.rows[b][c];
+                    if (va == null && vb == null) return 0;
+                    if (va == null) return 1;
+                    if (vb == null) return -1;
+                    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+                    return String(va).localeCompare(String(vb), 'zh-CN') * dir;
+                });
+            }
+            return idx;
+        }
+
+        function renderTable() {
+            state.view = computeView();
+            var total = state.view.length;
+            var size = state.pageSize;
+            var pages = size === 0 ? 1 : Math.max(1, Math.ceil(total / size));
+            if (state.page > pages) state.page = pages;
+            var start = size === 0 ? 0 : (state.page - 1) * size;
+            var end = size === 0 ? total : Math.min(total, start + size);
+
+            if (!state.columns.length) {
+                $('tableWrap').innerHTML = '<div class="empty">请设置筛选条件后点击查询</div>';
+                $('pager').innerHTML = ''; $('rowCount').textContent = '';
+                return;
+            }
+            var visibleCols = state.columns.map(function (col, i) {
+                return { name: col, index: i };
+            }).filter(function (item) {
+                return !HIDDEN_COLS[item.name] && !HIDDEN_COLS[labelOf(item.name)];
+            });
+            var head = visibleCols.map(function (item) {
+                var i = item.index;
+                var mark = state.sortCol === i ? (state.sortDir > 0 ? '▲' : '▼') : '↕';
+                return '<th data-col="' + i + '">' + esc(labelOf(item.name)) + '<span class="sort-mark">' + mark + '</span></th>';
+            }).join('');
+            var body = state.view.slice(start, end).map(function (ri) {
+                var cells = visibleCols.map(function (item) {
+                    var ci = item.index, v = state.rows[ri][ci];
+                    var s = v == null ? '' : String(v);
+                    var cls = NUM_COLS[item.name] ? 'num text-end' : (item.name === 'KSCPNo' ? 'pno' : '');
+                    return '<td class="' + cls + '" title="' + esc(s) + '">' + esc(s) + '</td>';
+                }).join('');
+                return '<tr>' + cells + '</tr>';
+            }).join('');
+            $('tableWrap').innerHTML = '<table class="table table-hover table-sm mb-0"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>';
+            $('rowCount').textContent = '共 ' + state.rows.length + ' 行，筛选后 ' + total + ' 行';
+
+            if (size === 0) { $('pager').innerHTML = ''; return; }
+            $('pager').innerHTML =
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="first" ' + (state.page === 1 ? 'disabled' : '') + '>« 首页</button>' +
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="prev" ' + (state.page === 1 ? 'disabled' : '') + '>‹ 上一页</button>' +
+                '<span class="status-line">第 <b>' + state.page + '</b> / ' + pages + ' 页</span>' +
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="next" ' + (state.page === pages ? 'disabled' : '') + '>下一页 ›</button>' +
+                '<button class="btn btn-outline-secondary btn-sm" data-pg="last" ' + (state.page === pages ? 'disabled' : '') + '>末页 »</button>';
+        }
+
+        $('tableWrap').addEventListener('click', function (e) {
+            var th = e.target.closest('th');
+            if (!th || !th.dataset.col) return;
+            var c = Number(th.dataset.col);
+            if (state.sortCol === c) state.sortDir = -state.sortDir;
+            else { state.sortCol = c; state.sortDir = 1; }
+            state.page = 1; renderTable();
+        });
+        $('pager').addEventListener('click', function (e) {
+            var btn = e.target.closest('button'); if (!btn) return;
+            var size = state.pageSize;
+            var pages = size === 0 ? 1 : Math.max(1, Math.ceil(state.view.length / size));
+            var act = btn.dataset.pg;
+            if (act === 'first') state.page = 1;
+            if (act === 'prev') state.page = Math.max(1, state.page - 1);
+            if (act === 'next') state.page = Math.min(pages, state.page + 1);
+            if (act === 'last') state.page = pages;
+            renderTable();
+        });
+        $('rowSearch').addEventListener('input', function (e) { state.kw = e.target.value; state.page = 1; renderTable(); });
+        $('pageSize').addEventListener('change', function (e) { state.pageSize = Number(e.target.value); state.page = 1; renderTable(); });
+
+        function fillOptions(sel, items, fmt) {
+            sel.innerHTML = '';
+            var o0 = document.createElement('option');
+            o0.value = ''; o0.textContent = '[ALL]';
+            sel.appendChild(o0);
+            (items || []).forEach(function (it) {
+                var o = document.createElement('option');
+                o.value = it.code;
+                o.textContent = fmt ? fmt(it) : it.name;
+                sel.appendChild(o);
+            });
+        }
+
+        function loadFilters(site) {
+            if (!site) site = '109';
+            fetch('/hissmes/mt_outhouse/filters?site=' + encodeURIComponent(site), { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (!d || !d.ok) return;
+                    fillOptions($('fWarehouse'), d.warehouses, function (it) { return it.name; });
+                    fillOptions($('fSupplier'), d.suppliers, function (it) { return it.name; });
+                    fillOptions($('fInOutType'), d.inout_types, function (it) { return it.code + ' ' + it.name; });
+                    fillOptions($('fMachine'), d.machines, function (it) { return it.name; });
+                    fillOptions($('fTargetSite'), d.target_sites, function (it) { return it.name; });
+                })
+                .catch(function () {});
+        }
+        $('fSite').addEventListener('change', function (e) {
+            loadFilters(e.target.value);
+        });
+        $('btnQuery').addEventListener('click', runQuery);
+        ['fKscPno','fLotNo'].forEach(function (id) {
+            $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') runQuery(); });
+        });
+        $('btnReset').addEventListener('click', function () {
+            $('fKscPno').value = ''; $('fLotNo').value = '';
+            $('fDateFrom').value = todayStr(); $('fDateTo').value = todayStr();
+            $('fLike').checked = true;
+            var resetSite = CAN_SWITCH_FACTORY ? '109' : '4';
+            if ($('fSite').options.length) $('fSite').value = resetSite;
+            loadFilters($('fSite').value || resetSite);
+            state.columns = []; state.rows = []; state.view = [];
+            state.page = 1; state.kw = ''; $('rowSearch').value = '';
+            $('chips').innerHTML = ''; $('errBox').style.display = 'none'; $('ticketBanner').className = 'ticket-banner';
+            renderTable();
+            setStatus('已重置，请点击查询', false);
+        });
+        $('btnExport').addEventListener('click', function () {
+            if (!state.rows.length) return;
+            window.location.href = '/hissmes/mt_outhouse/export?' + paramString();
+        });
+
+        // 票据管理（复用共享接口）
+        var _tokenModalEl = document.getElementById('tokenModal');
+        if (_tokenModalEl && window.bootstrap) {
+            var SRC_LABEL = { env: '环境变量 HISSMES_AUTH_TOKEN', db: '数据库配置', har: 'HAR 抓包兜底' };
+            var SRC_COLOR = { env: 'bg-info', db: 'bg-primary', har: 'bg-secondary' };
+            function renderTokenConfig(cfg) {
+                var src = cfg.source || 'har';
+                var s = $('tkSource'); s.textContent = SRC_LABEL[src] || src;
+                s.className = 'badge ' + (SRC_COLOR[src] || 'bg-secondary');
+                $('tkPreview').textContent = cfg.preview || '（无）';
+                $('tkUpdated').textContent = cfg.updated_at ? ('更新时间：' + cfg.updated_at) : '';
+                $('tkHar').textContent = cfg.har_exists ? ('已存在：' + cfg.har_path) : ('缺失：' + (cfg.har_path || '—') + '（无兜底）');
+                var locked = (src === 'env');
+                $('tkNewToken').disabled = locked; $('tkSave').disabled = locked; $('tkClear').disabled = locked;
+                $('tkMsg').innerHTML = locked ? '<span class="text-warning">当前票据来自环境变量，如需更换请修改部署环境的 HISSMES_AUTH_TOKEN。</span>' : '';
+            }
+            function loadTokenConfig() {
+                $('tkMsg').innerHTML = '<span class="spinner"></span> 加载中…';
+                fetch('/hissmes/stock/token', { credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (d && d.ok) { renderTokenConfig(d); }
+                        else { $('tkMsg').innerHTML = '<span class="text-danger">' + esc((d && d.error) || '加载失败') + '</span>'; }
+                    })
+                    .catch(function (e) { $('tkMsg').innerHTML = '<span class="text-danger">加载失败：' + esc(e) + '</span>'; });
+            }
+            _tokenModalEl.addEventListener('shown.bs.modal', loadTokenConfig);
+            $('tkSave').addEventListener('click', function () {
+                var tok = $('tkNewToken').value.trim();
+                if (!tok) { $('tkMsg').innerHTML = '<span class="text-danger">请粘贴票据内容</span>'; return; }
+                $('tkMsg').innerHTML = '<span class="spinner"></span> 保存中…';
+                $('tkSave').disabled = true;
+                fetch('/hissmes/stock/token', {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token: tok })
+                }).then(function (r) { return r.json(); })
+                  .then(function (d) {
+                      $('tkSave').disabled = false;
+                      if (d && d.ok) { renderTokenConfig(d.config); $('tkNewToken').value = ''; $('tkMsg').innerHTML = '<span class="text-success">' + esc(d.message) + '</span>'; }
+                      else { $('tkMsg').innerHTML = '<span class="text-danger">' + esc((d && d.error) || '保存失败') + '</span>'; }
+                  }).catch(function (e) {
+                      $('tkSave').disabled = false;
+                      $('tkMsg').innerHTML = '<span class="text-danger">保存失败：' + esc(e) + '</span>';
+                  });
+            });
+            $('tkClear').addEventListener('click', function () {
+                if (!window.confirm('确定清除数据库票据配置？清除后将回退到 HAR 抓包兜底。')) return;
+                $('tkMsg').innerHTML = '<span class="spinner"></span> 清除中…';
+                fetch('/hissmes/stock/token', {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ clear: true })
+                }).then(function (r) { return r.json(); })
+                  .then(function (d) {
+                      if (d && d.ok) { renderTokenConfig(d.config); $('tkMsg').innerHTML = '<span class="text-success">' + esc(d.message) + '</span>'; }
+                      else { $('tkMsg').innerHTML = '<span class="text-danger">' + esc((d && d.error) || '清除失败') + '</span>'; }
+                  }).catch(function (e) {
+                      $('tkMsg').innerHTML = '<span class="text-danger">清除失败：' + esc(e) + '</span>';
+                  });
+            });
+        }
+
+        function init() {
+            fetch('/hissmes/stock/ticket-status', { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (ts) { if (ts && ts.ok && !ts.present) { showTicketBanner('missing'); } })
+                .catch(function () {});
+            $('fDateFrom').value = todayStr();
+            $('fDateTo').value = todayStr();
+            setStatus('加载工厂清单…', true);
+            fetch('/hissmes/mt_outhouse/factories', { credentials: 'same-origin' })
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    var sel = $('fSite');
+                    var opts = '<option value="">全部工厂</option>';
+                    var has109 = false, has4 = false;
+                    (data.factories || []).forEach(function (f) {
+                        if (String(f.code) === '109') has109 = true;
+                        if (String(f.code) === '4') has4 = true;
+                        opts += '<option value="' + esc(f.code) + '">' + esc(f.name) + '</option>';
+                    });
+                    sel.innerHTML = opts;
+                    // 有切换权限默认 109；无切换权限固定青岛工厂 4（与后端 guard 一致）
+                    var want = CAN_SWITCH_FACTORY ? '109' : '4';
+                    sel.value = (CAN_SWITCH_FACTORY ? has109 : has4) ? want :
+                        (data.factories && data.factories[0] ? data.factories[0].code : '');
+                    loadFilters(sel.value || want);
+                    // 结果数据由用户点击查询后获取，进入页面不自动拉取
+                    setStatus('准备就绪，请点击查询', false);
+                })
+                .catch(function (e) {
+                    $('errBox').style.display = 'block';
+                    $('errBox').textContent = '初始化失败：' + e;
+                    setStatus('初始化失败', false);
+                });
+        }
+        init();
+    })();
+    </script>
+</body>
+</html>

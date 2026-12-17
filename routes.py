@@ -20656,6 +20656,288 @@ def hissmes_supplier_export():
         return forbidden_page('导出失败：{}'.format(e))
 
 
+# ===== 计划外产品出入库（HIWMS / BizWms.SelectProductInOutUnplaned）=====
+def _hissmes_unplanned_query_from_args():
+    return {
+        'site': _hissmes_guard_site(request.args.get('site', '')),
+        'date_from': request.args.get('date_from', ''),
+        'date_to': request.args.get('date_to', ''),
+        'supplier_code': request.args.get('supplier_code', ''),
+        'car_maker_factory': request.args.get('car_maker_factory', ''),
+        'sub_pno': request.args.get('sub_pno', ''),
+        'lot_no': request.args.get('lot_no', ''),
+        'box_barcode': request.args.get('box_barcode', ''),
+        'inout_class': request.args.get('inout_class', ''),
+        'inout_type': request.args.get('inout_type', ''),
+        'warehouse': request.args.get('warehouse', '[ALL]'),
+        'location': request.args.get('location', '[ALL]'),
+        'suffix': request.args.get('suffix', ''),
+    }
+
+
+@main_bp.route('/hissmes/unplanned')
+@login_required
+def hissmes_unplanned():
+    """计划外产品出入库页面：搜索筛选 + 实时清单 + Excel 导出"""
+    if 'user_id' not in session:
+        return redirect(url_for('main.login', next=request.url))
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_unplanned'):
+        return forbidden_page('您没有计划外产品出入库的访问权限')
+    return render_template(
+        'hissmes_unplanned.html',
+        can_export=_hissmes_perm('can_hissmes_unplanned_export'),
+        can_manage_token=bool(session.get('is_admin')),
+        can_switch_factory=_hissmes_can_switch_factory(),
+    )
+
+
+@main_bp.route('/hissmes/unplanned/factories')
+@login_required
+def hissmes_unplanned_factories():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_unplanned'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    factories, _ = _hissmes_api().get_factories()
+    return jsonify({'ok': True, 'factories': factories})
+
+
+@main_bp.route('/hissmes/unplanned/filters')
+@login_required
+def hissmes_unplanned_filters():
+    """筛选下拉候选（工厂/供给业体/仓库/装载位置/顾客工厂/入出库类型）。"""
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_unplanned'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    site = _hissmes_guard_site(request.args.get('site', '109'))
+    return jsonify({'ok': True, **_hissmes_api().get_unplanned_filter_options(site)})
+
+
+@main_bp.route('/hissmes/unplanned/data')
+@login_required
+def hissmes_unplanned_data():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_unplanned'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify(_hissmes_api().query_product_inout_unplanned(**_hissmes_unplanned_query_from_args()))
+
+
+@main_bp.route('/hissmes/unplanned/export')
+@login_required
+def hissmes_unplanned_export():
+    """按当前筛选条件导出计划外产品出入库 Excel。"""
+    if 'user_id' not in session:
+        return forbidden_page('未登录')
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_unplanned'):
+        return forbidden_page('您没有计划外产品出入库的访问权限')
+    try:
+        api = _hissmes_api()
+        result = api.query_product_inout_unplanned(**_hissmes_unplanned_query_from_args())
+        if not result['ok']:
+            return forbidden_page('导出失败：{}'.format(result.get('error') or '查询失败'))
+        buf = api.build_inventory_excel(
+            result['columns'], result['rows'],
+            sheet_name='计划外产品出入库', labels=api.UNPLANNED_LABELS)
+        filename = '计划外产品出入库_{}.xlsx'.format(_dt.now().strftime('%Y%m%d_%H%M%S'))
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=filename,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+    except Exception as e:
+        return forbidden_page('导出失败：{}'.format(e))
+
+
+# ===== 资材出入库（HIMAT / BizMat.SelectMTOuthouse）=====
+def _hissmes_mt_outhouse_query_from_args():
+    return {
+        'site': _hissmes_guard_site(request.args.get('site', '')),
+        'date_from': request.args.get('date_from', ''),
+        'date_to': request.args.get('date_to', ''),
+        'machine': request.args.get('machine', ''),
+        'inout_type': request.args.get('inout_type', ''),
+        'ksc_pno': request.args.get('ksc_pno', ''),
+        'lot_no': request.args.get('lot_no', ''),
+        'vendor_code': request.args.get('vendor_code', ''),
+        'target_site': request.args.get('target_site', '0'),
+        'like': request.args.get('like', '1'),
+        'warehouse': request.args.get('warehouse', ''),
+    }
+
+
+@main_bp.route('/hissmes/mt_outhouse')
+@login_required
+def hissmes_mt_outhouse():
+    """资材出入库页面：搜索筛选 + 实时清单 + Excel 导出"""
+    if 'user_id' not in session:
+        return redirect(url_for('main.login', next=request.url))
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_mt_outhouse'):
+        return forbidden_page('您没有资材出入库的访问权限')
+    return render_template(
+        'hissmes_mt_outhouse.html',
+        can_export=_hissmes_perm('can_hissmes_mt_outhouse_export'),
+        can_manage_token=bool(session.get('is_admin')),
+        can_switch_factory=_hissmes_can_switch_factory(),
+    )
+
+
+@main_bp.route('/hissmes/mt_outhouse/factories')
+@login_required
+def hissmes_mt_outhouse_factories():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_mt_outhouse'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    factories, _ = _hissmes_api().get_factories()
+    return jsonify({'ok': True, 'factories': factories})
+
+
+@main_bp.route('/hissmes/mt_outhouse/filters')
+@login_required
+def hissmes_mt_outhouse_filters():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_mt_outhouse'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    site = _hissmes_guard_site(request.args.get('site', '109'))
+    return jsonify({'ok': True, **_hissmes_api().get_mt_outhouse_filter_options(site)})
+
+
+@main_bp.route('/hissmes/mt_outhouse/data')
+@login_required
+def hissmes_mt_outhouse_data():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_mt_outhouse'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify(_hissmes_api().query_mt_outhouse(**_hissmes_mt_outhouse_query_from_args()))
+
+
+@main_bp.route('/hissmes/mt_outhouse/export')
+@login_required
+def hissmes_mt_outhouse_export():
+    if 'user_id' not in session:
+        return forbidden_page('未登录')
+    if not check_permission(session.get('user_id'), 'can_hissmes_mt_outhouse'):
+        return forbidden_page('您没有资材出入库的访问权限')
+    try:
+        api = _hissmes_api()
+        result = api.query_mt_outhouse(**_hissmes_mt_outhouse_query_from_args())
+        if not result['ok']:
+            return forbidden_page('导出失败：{}'.format(result.get('error') or '查询失败'))
+        buf = api.build_inventory_excel(
+            result['columns'], result['rows'],
+            sheet_name='资材出入库', labels=api.MT_OUTHOUSE_LABELS)
+        filename = '资材出入库_{}.xlsx'.format(_dt.now().strftime('%Y%m%d_%H%M%S'))
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=filename,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+    except Exception as e:
+        return forbidden_page('导出失败：{}'.format(e))
+
+
+# ===== 包装实际查询（HIMES / BizMesRoutPush.SelectProcessResult_PackageByTreeView）=====
+def _hissmes_package_result_query_from_args():
+    return {
+        'site': _hissmes_guard_site(request.args.get('site', '')),
+        'date_from': request.args.get('date_from', ''),
+        'date_to': request.args.get('date_to', ''),
+        'machine': request.args.get('machine', ''),
+        'car_code': request.args.get('car_code', ''),
+        'item_code': request.args.get('item_code', ''),
+        'sub_pno': request.args.get('sub_pno', ''),
+        'eo_kic': request.args.get('eo_kic', ''),
+        'lot_no': request.args.get('lot_no', ''),
+        'shift': request.args.get('shift', ''),
+    }
+
+
+@main_bp.route('/hissmes/package_result')
+@login_required
+def hissmes_package_result():
+    """包装实际查询页面：搜索筛选 + 实时清单 + Excel 导出"""
+    if 'user_id' not in session:
+        return redirect(url_for('main.login', next=request.url))
+    uid = session.get('user_id')
+    if not check_permission(uid, 'can_hissmes_package_result'):
+        return forbidden_page('您没有包装实际查询的访问权限')
+    return render_template(
+        'hissmes_package_result.html',
+        can_export=_hissmes_perm('can_hissmes_package_result_export'),
+        can_manage_token=bool(session.get('is_admin')),
+        can_switch_factory=_hissmes_can_switch_factory(),
+    )
+
+
+@main_bp.route('/hissmes/package_result/factories')
+@login_required
+def hissmes_package_result_factories():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_package_result'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    factories, _ = _hissmes_api().get_factories()
+    return jsonify({'ok': True, 'factories': factories})
+
+
+@main_bp.route('/hissmes/package_result/filters')
+@login_required
+def hissmes_package_result_filters():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_package_result'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    site = _hissmes_guard_site(request.args.get('site', '109'))
+    car_code = request.args.get('car_code', '')
+    only_items = request.args.get('only_items', '0') == '1'
+    return jsonify({'ok': True, **_hissmes_api().get_package_result_filter_options(site, car_code, only_items)})
+
+
+@main_bp.route('/hissmes/package_result/data')
+@login_required
+def hissmes_package_result_data():
+    if 'user_id' not in session:
+        return jsonify({'ok': False, 'error': '未登录'}), 401
+    if not check_permission(session.get('user_id'), 'can_hissmes_package_result'):
+        return jsonify({'ok': False, 'error': '无权限'}), 403
+    return jsonify(_hissmes_api().query_process_result_package(**_hissmes_package_result_query_from_args()))
+
+
+@main_bp.route('/hissmes/package_result/export')
+@login_required
+def hissmes_package_result_export():
+    if 'user_id' not in session:
+        return forbidden_page('未登录')
+    if not check_permission(session.get('user_id'), 'can_hissmes_package_result'):
+        return forbidden_page('您没有包装实际查询的访问权限')
+    try:
+        api = _hissmes_api()
+        result = api.query_process_result_package(**_hissmes_package_result_query_from_args())
+        if not result['ok']:
+            return forbidden_page('导出失败：{}'.format(result.get('error') or '查询失败'))
+        buf = api.build_inventory_excel(
+            result['columns'], result['rows'],
+            sheet_name='包装实际查询', labels=api.PACKAGE_RESULT_LABELS)
+        filename = '包装实际查询_{}.xlsx'.format(_dt.now().strftime('%Y%m%d_%H%M%S'))
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=filename,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+    except Exception as e:
+        return forbidden_page('导出失败：{}'.format(e))
+
+
 @main_bp.route('/inventory/stock')
 @login_required
 def inventory_stock():
@@ -22376,6 +22658,142 @@ def api_label_template_delete(tid):
         db.session.rollback()
         current_app.logger.error(f"标签模版删除失败: {str(e)}", exc_info=True)
         return jsonify({'success': False, 'error': '删除失败'}), 500
+
+
+# ---------- 标签打印机（GetBarCodePrinter 驱动直打，Material/PackLabel） ----------
+@main_bp.route('/api/label_printers/options')
+@login_required
+def api_label_printer_options():
+    """驱动打印配置：工厂清单 + HISSMES 打印机模板 + 服务器已安装打印机。"""
+    if not check_permission(session.get('user_id'), 'can_label_print'):
+        return jsonify({'success': False, 'error': '您没有标签打印页面的访问权限'}), 403
+    site = request.args.get('site', '109')
+    api = _hissmes_api()
+    factories, _ = api.get_factories()
+    info = api.get_barcode_printers(site=site, category='Material', label_type='PackLabel')
+    printers = info.get('printers') or []
+    for idx, p in enumerate(printers):
+        p['index'] = idx
+    from utils import label_printer
+    win_ok, win_printers, win_err = label_printer.list_printers()
+    return jsonify({
+        'success': True,
+        'site': str(site),
+        'factories': factories,
+        'printers': printers,
+        'windows_printers': win_printers,
+        'platform_supported': label_printer.is_windows(),
+        'windows_error': '' if win_ok else win_err,
+        'hissmes_error': info.get('error') or '',
+    })
+
+
+@main_bp.route('/api/label_printers/print', methods=['POST'])
+@login_required
+@csrf_exempt_route
+def api_label_printer_print():
+    """驱动直打：按 GetBarCodePrinter 模板渲染指令，经 Windows 打印驱动 RAW 发送。"""
+    if not check_permission(session.get('user_id'), 'can_label_print'):
+        return jsonify({'success': False, 'error': '您没有标签打印页面的访问权限'}), 403
+    body = request.get_json(silent=True) or {}
+    site = str(body.get('site') or '109')
+    win_printer = (body.get('windows_printer') or '').strip()
+    rows = body.get('rows') or []
+    mapping = body.get('mapping') or {}
+    try:
+        printer_index = int(body.get('printer_index'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': '请选择打印机模板'}), 400
+    if not win_printer:
+        return jsonify({'success': False, 'error': '请选择服务器已安装的打印机'}), 400
+    if not isinstance(rows, list) or not rows:
+        return jsonify({'success': False, 'error': '请先录入打印数据'}), 400
+    if not isinstance(mapping, dict):
+        mapping = {}
+
+    api = _hissmes_api()
+    info = api.get_barcode_printers(site=site, category='Material', label_type='PackLabel')
+    if not info.get('ok'):
+        return jsonify({'success': False, 'error': '获取打印机模板失败：{}'.format(
+            info.get('error') or '查询失败')}), 502
+    printers = info.get('printers') or []
+    if printer_index < 0 or printer_index >= len(printers):
+        return jsonify({'success': False, 'error': '打印机模板不存在，请刷新列表后重试'}), 400
+    tpl = printers[printer_index]
+    template = tpl.get('command_string') or ''
+    if not template:
+        return jsonify({'success': False, 'error': '该打印机模板指令为空'}), 400
+    placeholders = tpl.get('placeholders') or []
+
+    from utils import label_printer
+    win_ok, win_list, win_err = label_printer.list_printers()
+    if not win_ok:
+        return jsonify({'success': False, 'error': win_err}), 502
+    win_names = [p['name'] for p in win_list or []]
+    if win_printer not in win_names:
+        return jsonify({'success': False, 'error': '服务器未安装打印机：{}'.format(win_printer)}), 400
+
+    # 渲染指令：每行按「份数」展开，SerialNo 逐张自增，Count 固定 1
+    MAX_LABELS = 2000
+    commands = []
+    truncated = False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            copies = max(1, int(row.get('_qty') or 1))
+        except (TypeError, ValueError):
+            copies = 1
+        serial_col = mapping.get('SerialNo')
+        base_serial = 1
+        if serial_col:
+            try:
+                base_serial = int(str(row.get(serial_col, '')).strip() or 1)
+            except (TypeError, ValueError):
+                base_serial = 1
+        # 公共上下文（不含 SerialNo/Count/BarCode）
+        base_ctx = {}
+        for ph in placeholders:
+            if ph in ('SerialNo', 'Count', 'BarCode'):
+                continue
+            col = mapping.get(ph) or ph
+            val = row.get(col, '')
+            base_ctx[ph] = '' if val is None else str(val)
+        for i in range(copies):
+            ctx = dict(base_ctx)
+            ctx['SerialNo'] = str(base_serial + i)
+            ctx['Count'] = '1'
+            if 'BarCode' in placeholders:
+                barcode_col = mapping.get('BarCode')
+                barcode_val = row.get(barcode_col) if barcode_col else None
+                if barcode_val not in (None, ''):
+                    ctx['BarCode'] = str(barcode_val)
+                else:
+                    # 与 PM4 模板一致：P{品番}Q{数量}S{LOT}{序号}
+                    ctx['BarCode'] = 'P{}Q{}S{}{}'.format(
+                        base_ctx.get('KscPno', ''), base_ctx.get('Qty', ''),
+                        base_ctx.get('LotNo', ''), ctx['SerialNo'])
+            commands.append(label_printer.render_command(template, ctx))
+            if len(commands) >= MAX_LABELS:
+                truncated = True
+                break
+        if truncated:
+            break
+    if not commands:
+        return jsonify({'success': False, 'error': '没有可打印的数据行'}), 400
+
+    payload = '\r\n'.join(c.rstrip('\r\n') for c in commands) + '\r\n'
+    ok, err = label_printer.print_raw(win_printer, payload, job_name='BOM3 Label')
+    if not ok:
+        return jsonify({'success': False, 'error': err}), 502
+    return jsonify({
+        'success': True,
+        'printed': len(commands),
+        'truncated': truncated,
+        'printer': win_printer,
+        'template': '{} {}'.format(tpl.get('vendor') or '', tpl.get('model') or '').strip(),
+        'message': '已发送 {} 张标签到 {}'.format(len(commands), win_printer),
+    })
 
 
 # ============================================================

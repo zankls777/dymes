@@ -27,6 +27,9 @@
             <button type="button" class="btn btn-primary btn-sm" id="lpPrintBtn">
                 <i class="fa fa-print"></i> 批量打印
             </button>
+            <button type="button" class="btn btn-outline-success btn-sm" id="lpDriverPrintBtn">
+                <i class="fa fa-print"></i> 驱动打印
+            </button>
         </div>
     </div>
 
@@ -398,6 +401,49 @@
     </div>
 </div>
 
+<!-- 驱动打印（GetBarCodePrinter 模板 + Windows 打印机驱动直发 RAW） -->
+<div class="modal fade" id="lpDriverModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="fa fa-print me-2"></i>驱动打印（标签打印机）</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-2">
+                    <div class="col-md-4">
+                        <label class="lp-label" for="lpDrvSite">工厂</label>
+                        <select class="form-select form-select-sm" id="lpDrvSite"></select>
+                    </div>
+                    <div class="col-md-8">
+                        <label class="lp-label" for="lpDrvTemplate">打印机模板（GetBarCodePrinter · Material/PackLabel）</label>
+                        <select class="form-select form-select-sm" id="lpDrvTemplate"></select>
+                    </div>
+                    <div class="col-md-8">
+                        <label class="lp-label" for="lpDrvWindowsPrinter">服务器已安装打印机（驱动直打）</label>
+                        <select class="form-select form-select-sm" id="lpDrvWindowsPrinter"></select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="lp-label">待打印标签数</label>
+                        <div class="form-control form-control-sm bg-light" id="lpDrvCount">0 张</div>
+                    </div>
+                </div>
+                <div class="lp-hint mt-2" id="lpDrvInfo"></div>
+                <hr>
+                <div class="lp-label mb-1">字段映射（标签指令占位 ← 打印数据列）</div>
+                <div id="lpDrvMapping"></div>
+                <div class="lp-hint mt-2" id="lpDrvMappingTip">每行按「份数」展开，SerialNo 逐张自增；Count 每次固定为 1；BarCode 未映射时按 P{品番}Q{数量}S{LOT}{序号} 自动拼接。</div>
+                <div class="lp-status mt-2" id="lpDrvMsg"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">关闭</button>
+                <button type="button" class="btn btn-outline-primary btn-sm" id="lpDrvReload">刷新列表</button>
+                <button type="button" class="btn btn-primary btn-sm" id="lpDrvSend"><i class="fa fa-print"></i> 发送打印</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- 打印输出根节点：必须是 body 直接子元素，打印时只显示它 -->
 <div id="lpPrintRoot"></div>
 
@@ -449,6 +495,6 @@
 <!-- v= 版本号用于强制浏览器刷新缓存：静态脚本更新后只需改这里 -->
 <script src="{{ url_for('static', filename='js/qrcode_gen.js', v='20261209') }}"></script>
 <script src="{{ url_for('static', filename='js/label_presets.js', v='20261125c') }}"></script>
-<script src="{{ url_for('static', filename='js/label_print.js', v='20261125c') }}"></script>
+<script src="{{ url_for('static', filename='js/label_print.js', v='20261217a') }}"></script>
 </body>
 </html>

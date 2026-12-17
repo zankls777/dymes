@@ -31,7 +31,9 @@
         'lpCsvBtn', 'lpCsvFile', 'lpClearRowsBtn',
         'lpPreviewBtn', 'lpPrintBtn', 'lpPreviewModal', 'lpPreviewBox', 'lpPreviewTip', 'lpPreviewPrint',
         'lpPasteModal', 'lpPasteText', 'lpPasteHeader', 'lpPasteConfirm',
-        'lpPrintRoot'
+        'lpPrintRoot',
+        'lpDriverPrintBtn', 'lpDriverModal', 'lpDrvSite', 'lpDrvTemplate', 'lpDrvWindowsPrinter',
+        'lpDrvCount', 'lpDrvInfo', 'lpDrvMapping', 'lpDrvMsg', 'lpDrvReload', 'lpDrvSend'
     ].forEach(function (id) { el[id] = document.getElementById(id); });
 
     // 全局状态
@@ -1181,6 +1183,239 @@
         }, 120);
     }
 
+    // ---------- 驱动打印（HISSMES GetBarCodePrinter 模板 + Windows 打印驱动直打） ----------
+    var DRIVER_AUTO_MAP = {
+        KscPno: ['part_no', 'kscpno', 'pno', 'sub_pno', '品番'],
+        Qty: ['qty', '数量'],
+        LotNo: ['lot', 'lot_no', 'lotno', 'lot no'],
+        LocationCode: ['location', 'location_code', 'locationcode', '库位'],
+        SupplierPno: ['supplier_pno', 'supplierpno', 'vendor_pno', '供应商品番'],
+        SerialNo: ['serial_no', 'serialno', 'serial', '序号'],
+        BarCode: ['barcode', 'bar_code', 'box_barcode', '盒子条形码']
+    };
+    var driverState = { printers: [], windows: [], loaded: false };
+
+    function driverMsg(msg, ok) {
+        var node = document.getElementById('lpDrvMsg');
+        if (!node) { return; }
+        node.textContent = msg || '';
+        node.className = 'lp-status mt-2' + (msg ? (ok ? ' ok' : ' err') : '');
+    }
+
+    // 当前打印数据（排除全空行），带 _qty 份数
+    function driverDataRows() {
+        var keys = dataKeys();
+        var out = [];
+        state.rows.forEach(function (r) {
+            var hasValue = keys.some(function (k) { return String(r[k] || '').trim() !== ''; });
+            if (!hasValue && keys.length) { return; }
+            var item = {_qty: Math.max(1, parseInt(r._qty, 10) || 1)};
+            keys.forEach(function (k) { item[k] = r[k] == null ? '' : r[k]; });
+            out.push(item);
+        });
+        return out;
+    }
+
+    function driverTotalLabels() {
+        return driverDataRows().reduce(function (sum, r) {
+            return sum + (parseInt(r._qty, 10) || 1);
+        }, 0);
+    }
+
+    function currentDriverPrinter() {
+        var sel = document.getElementById('lpDrvTemplate');
+        var idx = sel ? parseInt(sel.value, 10) : NaN;
+        if (isNaN(idx) || idx < 0 || idx >= driverState.printers.length) { return null; }
+        return driverState.printers[idx];
+    }
+
+    function guessDriverColumn(ph, keys) {
+        var names = DRIVER_AUTO_MAP[ph] || [];
+        for (var i = 0; i < names.length; i++) {
+            if (keys.indexOf(names[i]) >= 0) { return names[i]; }
+        }
+        var lower = keys.map(function (k) { return k.toLowerCase(); });
+        for (var j = 0; j < names.length; j++) {
+            var pos = lower.indexOf(names[j].toLowerCase());
+            if (pos >= 0) { return keys[pos]; }
+        }
+        return '';
+    }
+
+    // 按模板占位生成「占位 ← 数据列」映射下拉
+    function renderDriverMapping() {
+        var box = document.getElementById('lpDrvMapping');
+        if (!box) { return; }
+        box.innerHTML = '';
+        var tpl = currentDriverPrinter();
+        var keys = dataKeys();
+        var placeholders = tpl && tpl.placeholders ? tpl.placeholders : [];
+        if (!placeholders.length) {
+            box.innerHTML = '<div class="lp-empty">请选择打印机模板</div>';
+            return;
+        }
+        placeholders.forEach(function (ph) {
+            var row = document.createElement('div');
+            row.className = 'row g-2 align-items-center mb-1';
+            var colLabel = document.createElement('div');
+            colLabel.className = 'col-md-3';
+            var label = document.createElement('label');
+            label.className = 'lp-label mb-0';
+            label.textContent = '{' + ph + '}';
+            colLabel.appendChild(label);
+            row.appendChild(colLabel);
+
+            var colSel = document.createElement('div');
+            colSel.className = 'col-md-5';
+            if (ph === 'Count') {
+                var fixed = document.createElement('input');
+                fixed.className = 'form-control form-control-sm';
+                fixed.value = '1（每张固定）';
+                fixed.readOnly = true;
+                colSel.appendChild(fixed);
+            } else {
+                var sel = document.createElement('select');
+                sel.className = 'form-select form-select-sm';
+                sel.setAttribute('data-ph', ph);
+                var opt0 = document.createElement('option');
+                opt0.value = '';
+                if (ph === 'BarCode') {
+                    opt0.textContent = '（自动拼接 P{品番}Q{数量}S{LOT}{序号}）';
+                } else if (ph === 'SerialNo') {
+                    opt0.textContent = '（从 1 起逐张自增）';
+                } else {
+                    opt0.textContent = '（不映射 / 留空）';
+                }
+                sel.appendChild(opt0);
+                keys.forEach(function (k) {
+                    var o = document.createElement('option');
+                    o.value = k;
+                    o.textContent = k;
+                    sel.appendChild(o);
+                });
+                sel.value = guessDriverColumn(ph, keys);
+                colSel.appendChild(sel);
+            }
+            row.appendChild(colSel);
+            box.appendChild(row);
+        });
+    }
+
+    function loadDriverOptions(site) {
+        driverMsg('正在加载打印机配置…', false);
+        return request('/api/label_printers/options?site=' + encodeURIComponent(site || '109')).then(function (resp) {
+            if (!resp.ok || !resp.data || !resp.data.success) {
+                driverMsg('加载失败：' + ((resp.data && resp.data.error) || ('HTTP ' + resp.status)), false);
+                return;
+            }
+            var d = resp.data;
+            driverState.printers = d.printers || [];
+            driverState.windows = d.windows_printers || [];
+
+            var siteSel = document.getElementById('lpDrvSite');
+            siteSel.innerHTML = '';
+            (d.factories || []).forEach(function (f) {
+                var o = document.createElement('option');
+                o.value = f.code;
+                o.textContent = f.name;
+                siteSel.appendChild(o);
+            });
+            siteSel.value = String(site || d.site || '109');
+
+            var tplSel = document.getElementById('lpDrvTemplate');
+            tplSel.innerHTML = '';
+            driverState.printers.forEach(function (p, idx) {
+                var o = document.createElement('option');
+                o.value = String(idx);
+                o.textContent = (p.vendor + ' ' + p.model + ' · ' + p.label_size +
+                    ' · ' + p.label_detail_type).replace(/\s+/g, ' ').trim();
+                tplSel.appendChild(o);
+            });
+
+            var winSel = document.getElementById('lpDrvWindowsPrinter');
+            winSel.innerHTML = '';
+            driverState.windows.forEach(function (w) {
+                var o = document.createElement('option');
+                o.value = w.name;
+                o.textContent = w.name + (w.is_default ? '（默认）' : '');
+                winSel.appendChild(o);
+            });
+
+            var info = [];
+            if (d.hissmes_error) { info.push('HISSMES：' + d.hissmes_error); }
+            if (d.windows_error) { info.push('打印机：' + d.windows_error); }
+            if (!driverState.printers.length) { info.push('该工厂暂无 Material/PackLabel 打印机模板'); }
+            if (!driverState.windows.length) { info.push('服务器未检测到已安装的打印机'); }
+            document.getElementById('lpDrvInfo').textContent = info.join('；');
+            renderDriverMapping();
+            document.getElementById('lpDrvCount').value = driverTotalLabels() + ' 张';
+            driverMsg('', true);
+        }).catch(function (e) {
+            driverMsg('加载失败：' + e, false);
+        });
+    }
+
+    function openDriverModal() {
+        if (!driverDataRows().length) {
+            status('请先录入数据行', false);
+            return;
+        }
+        driverMsg('', true);
+        var siteSel = document.getElementById('lpDrvSite');
+        var site = siteSel && siteSel.value ? siteSel.value : '109';
+        renderDriverMapping();
+        document.getElementById('lpDrvCount').value = driverTotalLabels() + ' 张';
+        if (!driverState.loaded) {
+            driverState.loaded = true;
+            loadDriverOptions(site);
+        }
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('lpDriverModal')).show();
+    }
+
+    function sendDriverPrint() {
+        var rows = driverDataRows();
+        if (!rows.length) { driverMsg('请先录入打印数据', false); return; }
+        var tplSel = document.getElementById('lpDrvTemplate');
+        var idx = tplSel ? parseInt(tplSel.value, 10) : NaN;
+        var winSel = document.getElementById('lpDrvWindowsPrinter');
+        var winPrinter = winSel ? winSel.value : '';
+        if (isNaN(idx) || idx < 0 || !driverState.printers[idx]) {
+            driverMsg('请选择打印机模板', false);
+            return;
+        }
+        if (!winPrinter) {
+            driverMsg('请选择服务器已安装的打印机', false);
+            return;
+        }
+        var mapping = {};
+        document.querySelectorAll('#lpDrvMapping select[data-ph]').forEach(function (sel) {
+            if (sel.value) { mapping[sel.getAttribute('data-ph')] = sel.value; }
+        });
+        var siteSel = document.getElementById('lpDrvSite');
+        var payload = {
+            site: siteSel ? siteSel.value : '109',
+            printer_index: idx,
+            windows_printer: winPrinter,
+            mapping: mapping,
+            rows: rows
+        };
+        driverMsg('正在发送打印指令…', false);
+        el.lpDrvSend.disabled = true;
+        request('/api/label_printers/print', {method: 'POST', body: payload}).then(function (resp) {
+            el.lpDrvSend.disabled = false;
+            var d = resp.data || {};
+            if (resp.ok && d.success) {
+                driverMsg(d.message || ('已发送 ' + d.printed + ' 张标签'), true);
+                status(d.message || '驱动打印已发送', true);
+            } else {
+                driverMsg('打印失败：' + (d.error || ('HTTP ' + resp.status)), false);
+            }
+        }).catch(function (e) {
+            el.lpDrvSend.disabled = false;
+            driverMsg('打印失败：' + e, false);
+        });
+    }
+
     // ---------- 初始化 ----------
     function bindEvents() {
         // 标签尺寸与缩放
@@ -1451,6 +1686,15 @@
             bootstrap.Modal.getOrCreateInstance(el.lpPreviewModal).hide();
             setTimeout(doPrint, 200);
         });
+
+        // 驱动打印（标签打印机 RAW 直打）
+        el.lpDriverPrintBtn.addEventListener('click', openDriverModal);
+        el.lpDrvSite.addEventListener('change', function () { loadDriverOptions(this.value); });
+        el.lpDrvTemplate.addEventListener('change', renderDriverMapping);
+        el.lpDrvReload.addEventListener('click', function () {
+            loadDriverOptions(el.lpDrvSite.value || '109');
+        });
+        el.lpDrvSend.addEventListener('click', sendDriverPrint);
     }
 
     function init() {

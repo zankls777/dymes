@@ -90,6 +90,15 @@ COLUMN_LABELS = {
     "OrderType": "订单类型",
     "Remark": "备注",
     "Remark2": "备注2",
+    # ---- 计划外产品出入库（BizWms.SelectProductInOutUnplaned）独有字段 ----
+    "InOutDate": "出入库日期",
+    "InOutTypeCode": "出入库类型代码",
+    "InOutTypeName": "出入库类型",
+    "InOutTypeClassCode": "出入库类型区分",
+    "SupplierCode": "供给业体代码",
+    "SupplierName": "供给业体",
+    "CarMakerFactoryName": "顾客工厂",
+    "IsNew": "是否新增",
 }
 
 # 进程内票据缓存（避免每次请求都解析 HAR）
@@ -768,3 +777,505 @@ def get_supplier_process_options():
                 types=[]),
         "ProcessName", "ProcessCode")
     return {"process_kinds": process_kinds}
+
+
+# --------------------------------------------------------------------------
+# 计划外产品出入库（HIWMS / BizWms.SelectProductInOutUnplaned）
+# --------------------------------------------------------------------------
+# 主查询 13 个参数的固定类型（[8][9] 为空时按抓包约定传 null）
+_UNPLANNED_TYPES = [
+    "int", "string", "string", "int", "string", "string", "string", "string",
+    None, None, "string", "string", "string",
+]
+
+# 按页标签覆盖：与 templates/hissmes_unplanned.html 的 LABELS 保持一致（跨层统一）
+UNPLANNED_LABELS = {
+    "IDX": "序号",
+    "MesSiteCode": "工厂编码",
+    "MesSiteName": "生产工厂名",
+    "InOutDate": "退出日期",
+    "InOutTypeCode": "入出库类型 CODE",
+    "InOutTypeName": "入出库类型",
+    "InOutTypeClassCode": "入出库类型区分",
+    "SupplierCode": "供给业体代码",
+    "SupplierName": "入库业体",
+    "CarMakerFactoryCode": "顾客工厂代码",
+    "CarMakerFactoryName": "顾客工厂",
+    "CarName": "车身",
+    "ItemName": "ITEM名",
+    "SubPno": "品番",
+    "EoKic": "京信EO",
+    "LotNo": "LOT NO",
+    "Qty": "数量",
+    "Suffix": "后缀",
+    "Remark": "备注",
+    "BoxBarCode": "盒子条形码",
+    "WarehouseCode": "仓库",
+    "LocationCode": "装载位置",
+    "Worker": "作业者",
+    "ProcessKindCode": "工法",
+    "INSERT_DATE": "创建时间",
+    "INSERT_ID": "创建者",
+    "UPDATE_DATE": "更新时间",
+    "UPDATE_ID": "更新者",
+    "IsNew": "是否新增",
+}
+
+
+def query_product_inout_unplanned(site="", date_from="", date_to="",
+                                  supplier_code="", car_maker_factory="",
+                                  sub_pno="", lot_no="", box_barcode="",
+                                  inout_class="", inout_type="",
+                                  warehouse="[ALL]", location="[ALL]", suffix=""):
+    """计划外产品出入库查询，对应 SelectProductInOutUnplaned 的 parameters[0..12]。
+
+    已确认参数含义：
+        [0] site 工厂（0=全部）；[1] date_from 开始日期；[2] date_to 结束日期；
+        [3] supplier_code 供给业体代码（int，0=全部）；[4] car_maker_factory 顾客工厂代码；
+        [5] sub_pno 品番；[6] lot_no LOT NO；[7] box_barcode 盒子条形码；
+        [8] inout_class 入出库类型区分（In/Out）；[9] inout_type 入出库类型 CODE；
+        [10] warehouse 仓库（[ALL]=全部）；[11] location 装载位置（[ALL]=全部）；
+        [12] suffix 后缀。
+    日期为空时默认当天，开箱即见数据。
+    """
+    today = datetime.date.today().isoformat()
+    date_from = date_from or today
+    date_to = date_to or today
+    warehouse = warehouse or "[ALL]"
+    location = location or "[ALL]"
+
+    # 工厂/供给业体代码期望 int，空传 0 表示全部
+    def _to_int(v):
+        if v in ("", None, "[ALL]"):
+            return 0
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return 0
+
+    # [8][9] 抓包约定为空时 type/value 均为 null
+    values = [
+        _to_int(site), date_from, date_to, _to_int(supplier_code),
+        car_maker_factory, sub_pno, lot_no, box_barcode,
+        inout_class or None, inout_type or None,
+        warehouse, location, suffix,
+    ]
+    types = list(_UNPLANNED_TYPES)
+
+    started = time.time()
+    result = execute("HIWMS", "BizWms", "SelectProductInOutUnplaned", values,
+                     types=types)
+    elapsed = round((time.time() - started) * 1000)
+
+    cols, rows = extract_table(result)
+    ts = ticket_status_of(result)
+    error = None
+    if not result.get("success"):
+        error = result.get("Message") or result.get("error") or result.get("raw") or "查询失败"
+    elif ts in ("expired", "missing", "carried_anon"):
+        error = "票据已过期或缺失，服务端未识别操作账号（数据仅供参考，请更新票据）"
+    return {
+        "ok": bool(result.get("success")),
+        "columns": cols,
+        "rows": rows,
+        "row_count": len(rows),
+        "user_id": response_user_id(result),
+        "log_id": result.get("logId", ""),
+        "server_info": result.get("serverInfo", {}),
+        "elapsed": elapsed,
+        "ticket_status": ts,
+        "error": error,
+    }
+
+
+def get_unplanned_filter_options(site="109"):
+    """拉取计划外产品出入库页面的筛选下拉候选。"""
+    site = site or "109"
+    try:
+        site_i = int(site)
+    except (TypeError, ValueError):
+        site_i = 109
+
+    factories, _ = get_factories()
+    warehouses = _simple_pairs(
+        execute("HIWMS", "BizWmsControl", "GetWarehouse", [site_i, "Product"],
+                types=["int", "string"]),
+        "WarehouseName", "WarehouseCode")
+    locations = _simple_pairs(
+        execute("HIWMS", "BizWmsControl", "GetWarehouseLocation", [site_i, "Product", "[ALL]"],
+                types=["int", "string", "string"]),
+        "LocationName", "LocationCode")
+    car_makers = _simple_pairs(
+        execute("HIWMS", "BizWmsControl", "GetCarMakerFactoryPerOneSite",
+                [site_i, 0, ""], types=["int", "int", "string"]),
+        "CarMakerFactoryName", "CarMakerFactoryCode")
+    inout_types = _simple_pairs(
+        execute("HIWMS", "BizWmsControl", "GetInOutTypePerSite",
+                [site_i, "Product", ""], types=["int", "string", "string"]),
+        "InOutTypeName", "InOutTypeCode")
+    # 入出库类型区分（In / Out）
+    cls_result = execute("HIWMS", "BizWmsControl", "GetInOutTypeClass", [""], types=["string"])
+    cls_cols, cls_rows = extract_table(cls_result)
+    inout_classes = []
+    if cls_cols and "InOutTypeClassCode" in cls_cols:
+        ci = cls_cols.index("InOutTypeClassCode")
+        inout_classes = [{"name": str(r[ci]), "code": str(r[ci])}
+                         for r in cls_rows if r[ci] not in (None, "")]
+    return {
+        "factories": factories,
+        "suppliers": factories,  # 供给业体来自同一站点主数据，Code 为整型站点码
+        "warehouses": warehouses,
+        "locations": locations,
+        "car_makers": car_makers,
+        "inout_classes": inout_classes,
+        "inout_types": inout_types,
+    }
+
+
+# --------------------------------------------------------------------------
+# 标签打印机驱动配置（HIMAT / BizMatControl.GetBarCodePrinter）
+# --------------------------------------------------------------------------
+# 7 个参数：[0] 工厂；[3] 区分（Material / Production）；
+# [4] 标签类型（PackLabel / ProductInventory / ProductPalletizing）；
+# [1][2][5][6] 按抓包约定传 null（type/value 均为 null）。
+_BARCODE_PRINTER_TYPES = ["int", None, None, "string", "string", None, None]
+
+
+def get_barcode_printers(site="109", category="Material", label_type="PackLabel"):
+    """获取 HISSMES 标签打印机驱动配置（打印机型号 / 标签尺寸 / 指令模板）。
+
+    返回 printers: [{vendor, model, label_detail_type, label_size,
+                     command_string, placeholders, image_path, image_name}]
+    """
+    try:
+        site_i = int(site)
+    except (TypeError, ValueError):
+        site_i = 109
+
+    result = execute(
+        "HIMAT", "BizMatControl", "GetBarCodePrinter",
+        [site_i, None, None, category, label_type, None, None],
+        types=list(_BARCODE_PRINTER_TYPES),
+    )
+    cols, rows = extract_table(result)
+    printers = []
+    if cols:
+        for r in rows:
+            d = dict(zip(cols, r))
+            cmd = d.get("CommandString") or ""
+            placeholders = sorted(set(re.findall(r"\{([A-Za-z0-9_]+)\}", cmd)))
+            printers.append({
+                "vendor": d.get("PrinterVendor") or "",
+                "model": d.get("PrinterModel") or "",
+                "label_detail_type": d.get("LabelDetailType") or "",
+                "label_size": d.get("LabelSize") or "",
+                "command_string": cmd,
+                "placeholders": placeholders,
+                "image_path": d.get("ImagePath") or "",
+                "image_name": d.get("ImageName") or "",
+            })
+    error = None
+    if not result.get("success"):
+        error = result.get("Message") or result.get("error") or "获取打印机配置失败"
+    return {"ok": bool(result.get("success")), "printers": printers, "error": error}
+
+
+# --------------------------------------------------------------------------
+# 资材出入库（HIMAT / BizMat.SelectMTOuthouse）
+# --------------------------------------------------------------------------
+# 11 个参数：[0] 工厂；[1] 开始日期；[2] 结束日期；[3] 对象号机；
+# [4] 入出库类型 CODE；[5] 品番(KSCPNo)；[6] LOT NO；[7] 供给业体(业体代码)；
+# [8] 目标事业场代码(int)；[9] Like(模糊匹配 bool)；[10] 仓库。
+_MT_OUTHOUSE_TYPES = [
+    "int", "string", "string", "string", "string", "string", "string", "string",
+    "int", "bool", "string",
+]
+
+# 按页标签覆盖（与 templates/hissmes_mt_outhouse.html 的 LABELS 保持一致）
+MT_OUTHOUSE_LABELS = {
+    "IDX": "序号",
+    "MesSiteCode": "工厂编码",
+    "MesSiteName": "生产工厂名",
+    "OutHouseDate": "出库日期",
+    "InOutTypeCode": "入出库类型 CODE",
+    "CompKind": "部品种类",
+    "KSCPNo": "品番",
+    "WarehouseCode": "仓库",
+    "LocationCode": "装载位置",
+    "LotNo": "LOT NO",
+    "MachineCode": "对象号机",
+    "Qty": "数量",
+    "TargetSiteCode": "目标事业场",
+    "VendorCode": "业体代码",
+    "VendorPNo": "业体PNo",
+    "StandardUnit": "基准单位",
+    "UintPrice": "单价",
+    "Amt": "金额",
+    "CurrencyUnit": "货币单位",
+    "Remark": "备注",
+    "BoxBarCode": "盒子条形码",
+    "OuthouseOrderNo": "出库单号",
+    "Worker": "工作者",
+    "PONo": "PO NO",
+    "InvoiceNo": "发票号",
+    "IsDeparted": "是否已出厂",
+    "QtyOriginal": "原始数量",
+    "QtyLimit": "数量上限",
+    "INSERT_DATE": "创建时间",
+    "INSERT_ID": "创建者",
+    "UPDATE_DATE": "更新时间",
+    "UPDATE_ID": "更新者",
+}
+
+
+def _as_bool(v):
+    """把前端传来的 true/false/'0'/'1'/'true'/'false' 统一成 bool。"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    return str(v).strip().lower() not in ("", "0", "false", "no", "off", "none")
+
+
+def _as_int(v, default=0):
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def query_mt_outhouse(site="109", date_from="", date_to="", machine="",
+                      inout_type="", ksc_pno="", lot_no="", vendor_code="",
+                      target_site="0", like=True, warehouse=""):
+    """资材出入库查询（SelectMTOuthouse），返回结构与其它 HISSMES 查询一致。"""
+    today = datetime.date.today().isoformat()
+    date_from = date_from or today
+    date_to = date_to or today
+    values = [
+        _as_int(site, 109), date_from, date_to,
+        machine or "", inout_type or "", ksc_pno or "", lot_no or "",
+        vendor_code or "", _as_int(target_site, 0), _as_bool(like),
+        warehouse or "",
+    ]
+    started = time.time()
+    result = execute("HIMAT", "BizMat", "SelectMTOuthouse", values,
+                     types=list(_MT_OUTHOUSE_TYPES))
+    elapsed = round((time.time() - started) * 1000)
+
+    cols, rows = extract_table(result)
+    ts = ticket_status_of(result)
+    error = None
+    if not result.get("success"):
+        error = result.get("Message") or result.get("error") or result.get("raw") or "查询失败"
+    elif ts in ("expired", "missing", "carried_anon"):
+        error = "票据已过期或缺失，服务端未识别操作账号（数据仅供参考，请更新票据）"
+    return {
+        "ok": bool(result.get("success")),
+        "columns": cols,
+        "rows": rows,
+        "row_count": len(rows),
+        "user_id": response_user_id(result),
+        "log_id": result.get("logId", ""),
+        "server_info": result.get("serverInfo", {}),
+        "elapsed": elapsed,
+        "ticket_status": ts,
+        "error": error,
+    }
+
+
+def get_mt_outhouse_filter_options(site="109"):
+    """拉取资材出入库页面的筛选下拉候选。"""
+    site_i = _as_int(site, 109)
+    factories, _ = get_factories()
+    warehouses = _simple_pairs(
+        execute("HIMAT", "BizMatControl", "GetWarehouse", [site_i, "Material"],
+                types=["int", "string"]),
+        "WarehouseName", "WarehouseCode")
+    machines = _simple_pairs(
+        execute("HIMAT", "BizMatControl", "GetMachineForOneSite", [site_i],
+                types=["int"]),
+        "MachineName", "MachineCode")
+    cm_result = execute("HIMAT", "BizMatControl", "GetCarMakerFactoryPerOneSite",
+                        [site_i, 0, ""], types=["int", "int", "string"])
+    suppliers = _simple_pairs(cm_result, "CarMakerFactoryName", "CarMakerFactoryCode")
+    inout_types = _simple_pairs(
+        execute("HIMAT", "BizMatControl", "GetInOutTypePerSite",
+                [site_i, "Material", ""], types=["int", "string", "string"]),
+        "InOutTypeName", "InOutTypeCode")
+
+    # 目标事业场候选：来自客户工厂主数据 + 当天数据中实际出现的 TargetSiteCode
+    target_sites = []
+    seen_ts = set()
+    tcols, trows = extract_table(cm_result)
+    if tcols and "TargetSiteCode" in tcols:
+        ti = tcols.index("TargetSiteCode")
+        for r in trows:
+            v = r[ti]
+            if v in (None, 0, "0", "") or v in seen_ts:
+                continue
+            seen_ts.add(v)
+            target_sites.append({"code": str(v), "name": "目标事业场 " + str(v)})
+
+    # 用当天全量结果补全：入出库类型实际出现值（如 Out01）与目标事业场
+    base = query_mt_outhouse(site=str(site_i))
+    if base.get("ok"):
+        bcols, brows = base.get("columns") or [], base.get("rows") or []
+        if "InOutTypeCode" in bcols:
+            ci = bcols.index("InOutTypeCode")
+            have = {t["code"] for t in inout_types}
+            for r in brows:
+                c = r[ci]
+                if c not in (None, "") and str(c) not in have:
+                    have.add(str(c))
+                    inout_types.append({"code": str(c), "name": str(c)})
+        if "TargetSiteCode" in bcols:
+            ti = bcols.index("TargetSiteCode")
+            for r in brows:
+                v = r[ti]
+                if v in (None, 0, "0", "") or v in seen_ts:
+                    continue
+                seen_ts.add(v)
+                target_sites.append({"code": str(v), "name": "目标事业场 " + str(v)})
+
+    return {
+        "factories": factories,
+        "warehouses": warehouses,
+        "machines": machines,
+        "suppliers": suppliers,
+        "inout_types": inout_types,
+        "target_sites": target_sites,
+    }
+
+
+# --------------------------------------------------------------------------
+# 包装实际查询（HIMES / BizMesRoutPush.SelectProcessResult_PackageByTreeView）
+# --------------------------------------------------------------------------
+# 10 个参数：[0] 工厂；[1] 开始日期；[2] 结束日期；[3] 对象号机（[ALL]=全部）；
+# [4] 车种代码(int，CarCode)；[5] ITEM代码(int，ItemCode)；[6] 品番；
+# [7] 京信EO；[8] LOT NO；[9] 生产次数(ShiftCode，空=全部)。
+_PACKAGE_RESULT_TYPES = [
+    "int", "string", "string", "string", "int", "int", "string", "string", "string", "string",
+]
+
+# 按页标签覆盖（与 templates/hissmes_package_result.html 的 LABELS 保持一致）
+PACKAGE_RESULT_LABELS = {
+    "IDX": "序号",
+    "MesSiteCode": "工厂编码",
+    "MesSiteName": "生产工厂名",
+    "ProcessCode": "标准工程",
+    "ResultDate": "实施日期",
+    "ResultShift": "生产次数",
+    "CarName": "车种",
+    "ItemName": "ITEM名",
+    "SubPno": "品番",
+    "LotNo": "LOT NO",
+    "LotNoSAP": "LOT NO(SAP)",
+    "PackSizeType": "分割类型",
+    "EoKic": "京信EO",
+    "CountOfCircuit": "回路数",
+    "EoCustomer": "顾客EO",
+    "Suffix": "后缀",
+    "Remark": "备注",
+    "MachineCode": "对象号机",
+    "Worker": "工作者",
+    "Qty": "数量",
+    "QtyResultCircuit": "回路实际量",
+    "StartDate": "开始日子",
+    "EndDate": "结束日子",
+    "CustomerCode": "顾客代码",
+    "BarCode": "条码",
+    "Pallet": "托盘",
+    "CountOfWorker": "作业人数",
+    "Serial": "流水号",
+    "IsInhoused": "是否入库",
+    "IsOuthoused": "是否出库",
+    "IsTransfered": "是否移库",
+    "INSERT_DATE": "创建时间",
+    "INSERT_ID": "创建者",
+    "UPDATE_DATE": "更新时间",
+    "UPDATE_ID": "更新者",
+}
+
+
+def query_process_result_package(site="109", date_from="", date_to="",
+                                 machine="", car_code="", item_code="",
+                                 sub_pno="", eo_kic="", lot_no="", shift=""):
+    """包装实际查询（SelectProcessResult_PackageByTreeView）。"""
+    today = datetime.date.today().isoformat()
+    date_from = date_from or today
+    date_to = date_to or today
+    values = [
+        _as_int(site, 109), date_from, date_to, machine or "[ALL]",
+        _as_int(car_code, 0), _as_int(item_code, 0),
+        sub_pno or "", eo_kic or "", lot_no or "", shift or "",
+    ]
+    started = time.time()
+    result = execute("HIMES", "BizMesRoutPush", "SelectProcessResult_PackageByTreeView",
+                     values, types=list(_PACKAGE_RESULT_TYPES))
+    elapsed = round((time.time() - started) * 1000)
+
+    cols, rows = extract_table(result)
+    ts = ticket_status_of(result)
+    error = None
+    if not result.get("success"):
+        error = result.get("Message") or result.get("error") or result.get("raw") or "查询失败"
+    elif ts in ("expired", "missing", "carried_anon"):
+        error = "票据已过期或缺失，服务端未识别操作账号（数据仅供参考，请更新票据）"
+    return {
+        "ok": bool(result.get("success")),
+        "columns": cols,
+        "rows": rows,
+        "row_count": len(rows),
+        "user_id": response_user_id(result),
+        "log_id": result.get("logId", ""),
+        "server_info": result.get("serverInfo", {}),
+        "elapsed": elapsed,
+        "ticket_status": ts,
+        "error": error,
+    }
+
+
+def get_package_result_filter_options(site="109", car_code="", only_items=False):
+    """拉取包装实际查询页面的筛选下拉候选（号机/生产次数/车种/ITEM）。
+
+    only_items=True 时只返回所选车种对应的 ITEM 下拉（车种联动时用，避免重复拉大列表）。
+    """
+    if only_items:
+        items_only = []
+        if str(car_code).strip() not in ("", "0"):
+            items_only = _simple_pairs(
+                execute("HIMES", "BizMesControl", "GetItemMasterFromEDM",
+                        [_as_int(car_code, 0)], types=["int"]),
+                "ItemName", "ItemCode")
+        return {"items": items_only}
+
+    site_i = _as_int(site, 109)
+    factories, _ = get_factories()
+    # 包装号机：站点号机主数据中 PKG-* 前缀（PKG-01 ... PKG-12）
+    all_machines = _simple_pairs(
+        execute("HIMAT", "BizMatControl", "GetMachineForOneSite", [site_i],
+                types=["int"]),
+        "MachineName", "MachineCode")
+    machines = [m for m in all_machines if m["code"].upper().startswith("PKG")]
+    if not machines:
+        machines = all_machines
+
+    shifts = _simple_pairs(
+        execute("HIMES", "BizMesControl", "GetShiftMaster", [], types=[]),
+        "ShiftName", "ShiftCode")
+    cars = _simple_pairs(
+        execute("HIWMS", "BizWmsControl", "GetCarMasterFromEDM", [], types=[]),
+        "CarName", "CarCode")
+    items = []
+    if str(car_code).strip() not in ("", "0"):
+        items = _simple_pairs(
+            execute("HIMES", "BizMesControl", "GetItemMasterFromEDM", [_as_int(car_code, 0)],
+                    types=["int"]),
+            "ItemName", "ItemCode")
+    return {
+        "factories": factories,
+        "machines": machines,
+        "shifts": shifts,
+        "cars": cars,
+        "items": items,
+    }
