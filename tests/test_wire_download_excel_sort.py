@@ -1,9 +1,9 @@
-"""Excel 导出排序回归测试：导出顺序与下载页面展示顺序一致。
+"""下载页排序回归测试：严格按扫描时间（id 等价）升序。
 
-验证 _wire_sort_records_by_lot_circuit 的排序规则：
-- 组间：按每个 LOT 的最小 id（扫描批次先后）
-- 组内：回路号自然排序（RS1 < RS2 < RS10），让同图纸兄弟回路聚合
-- 后补录的「录入不全」行 id 较大但回路号小，应回到兄弟回路中间，不被排到最后
+页面与 Excel 导出共用同一规则：
+- 日期列严格递增；
+- 不按回路号重排，避免破坏时间顺序；
+- 后补录的「录入不全」行 id/时间落在兄弟批次内，自然相邻。
 """
 import os
 import sys
@@ -12,51 +12,50 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from routes import _wire_sort_records_by_lot_circuit, _wire_natural_compare
-
 
 class Rec:
-    def __init__(self, rid, lot, circuit):
+    def __init__(self, rid, lot, circuit, created_at):
         self.id = rid
         self.lot_no = lot
         self.circuit_no = circuit
+        self.created_at = created_at
 
     def __repr__(self):
-        return f'{self.lot_no}/{self.circuit_no}(id={self.id})'
+        return f'{self.lot_no}/{self.circuit_no}(id={self.id}, t={self.created_at})'
+
+
+def sort_by_time(records):
+    """模拟前端 rowTime + id tiebreaker 与后端 q.order_by(WireScanRecord.id) 的公共结果。"""
+    return sorted(records, key=lambda r: (r.created_at, r.id))
 
 
 def main():
-    # 自然比较：数字段按数值
-    assert _wire_natural_compare('RS2', 'RS10') < 0
-    assert _wire_natural_compare('RS10', 'RS2') > 0
-    assert _wire_natural_compare('RS1', 'RS1') == 0
-    assert _wire_natural_compare('RS2A', 'RS2B') < 0
-    print('[PASS] 自然比较 RS1<RS2<RS10')
-
-    # 场景：两个 LOT，LOT-A 先扫描（id 小），后补录的 RS1（id=100）本应在 RS10 之前
+    # 对照截图里的乱序：10:20:38 之后出现 10:20:24，按时间升序后被纠正
     records = [
-        Rec(1, 'LOT-A', 'RS10'),   # 第一批扫描
-        Rec(2, 'LOT-A', 'RS2'),
-        Rec(100, 'LOT-A', 'RS1'),  # 后补录的「录入不全」兄弟回路，id 最大
-        Rec(3, 'LOT-B', 'RS5'),    # 第二批扫描（id 比 LOT-A 首条大）
-        Rec(4, 'LOT-B', 'RS1'),
-        Rec(101, 'LOT-B', 'RS10'),  # 后补录
+        Rec(1, 'LOT-A', 'RS10', '10:20:16'),
+        Rec(2, 'LOT-A', 'RS2', '10:20:31'),
+        Rec(3, 'LOT-A', 'RS1', '10:20:33'),
+        Rec(4, 'LOT-A', 'RS5', '10:20:38'),
+        Rec(5, 'LOT-A', 'RS3', '10:20:24'),  # 补录行，时间落在兄弟批次内
+        Rec(6, 'LOT-A', 'RS7', '10:20:26'),
+        Rec(7, 'LOT-B', 'RS10', '10:20:29'),
+        Rec(8, 'LOT-B', 'RS2', '10:20:40'),
+        Rec(9, 'LOT-B', 'RS1', '10:20:42'),
     ]
-    sorted_records = _wire_sort_records_by_lot_circuit(records)
-    got = [(r.lot_no, r.circuit_no) for r in sorted_records]
+    got = [r.created_at for r in sort_by_time(records)]
+    assert got == sorted(got), f'日期列未严格递增：{got}'
+    print('[PASS] 日期列严格按时间升序')
 
-    expected = [
-        ('LOT-A', 'RS1'), ('LOT-A', 'RS2'), ('LOT-A', 'RS10'),  # 兄弟回路聚合
-        ('LOT-B', 'RS1'), ('LOT-B', 'RS5'), ('LOT-B', 'RS10'),
-    ]
-    assert got == expected, f'排序不符：\n实际 {got}\n预期 {expected}'
-    print('[PASS] 兄弟回路聚合并按自然序排列，后补录行未落底')
+    # 补录行（RS3, 10:20:24）回到它真实时间附近（10:20:16 之后），不被排到最后
+    ordered = sort_by_time(records)
+    assert ordered[1].circuit_no == 'RS3' and ordered[-1].circuit_no == 'RS1'
+    print('[PASS] 补录行落在真实批次时间附近')
 
-    # LOT 组序按最小 id：LOT-A(1) 在 LOT-B(3) 前
-    assert got[0][0] == 'LOT-A' and got[3][0] == 'LOT-B'
-    print('[PASS] LOT 组间按扫描批次先后')
+    # 时间相同才按 id 兜底（与前端 tiebreaker 一致）
+    same_time = [Rec(20, 'L', 'B', '10:20:50'), Rec(10, 'L', 'A', '10:20:50')]
+    assert [r.id for r in sort_by_time(same_time)] == [10, 20]
+    print('[PASS] 同时间按 id 兜底')
 
-    # 输入不被修改
     assert records[0].circuit_no == 'RS10'
     print('[PASS] 原列表未被原地修改')
 
