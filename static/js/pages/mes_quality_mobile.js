@@ -5,17 +5,29 @@
     var cfg = window.MES_MOBILE_CFG || {};
     var clientId = M.newClientId();
     var flushing = false;
+    var lotInfo = null;
+    var suggestTimer = null;
+    var suggestSeq = 0;
 
     var el = {
         lot: document.getElementById('f-lot'), date: document.getElementById('f-date'),
         qty: document.getElementById('f-qty'), checker: document.getElementById('f-checker'),
         operator: document.getElementById('f-operator'), remark: document.getElementById('f-remark'),
-        submit: document.getElementById('btn-submit')
+        submit: document.getElementById('btn-submit'),
+        suggestions: document.getElementById('m-lot-suggestions')
     };
+
+    function setLotInfo(info) {
+        lotInfo = info || null;
+        document.getElementById('v-pno').textContent = (info && info.pno) || '—';
+        document.getElementById('v-vehicle').textContent = (info && info.vehicle_type) || '—';
+    }
 
     function form() {
         return {
             lot_no: (el.lot.value || '').trim(),
+            pno: (lotInfo && lotInfo.pno) || '',
+            vehicle_type: (lotInfo && lotInfo.vehicle_type) || '',
             check_at: el.date.value || M.today(),
             check_qty: (el.qty.value || '').trim(),
             checker: (el.checker.value || '').trim(),
@@ -30,6 +42,7 @@
         if (!data) return;
         clientId = data.clientRequestId || M.newClientId();
         el.lot.value = data.lot_no || '';
+        setLotInfo({pno: data.pno, vehicle_type: data.vehicle_type});
         el.date.value = data.check_at || M.today();
         el.qty.value = data.check_qty || '';
         el.checker.value = data.checker || '';
@@ -40,26 +53,81 @@
 
     function save() { M.saveDraft(cfg, form()); }
 
+    function hideSuggestions() {
+        if (!el.suggestions) return;
+        el.suggestions.style.display = 'none';
+        el.suggestions.innerHTML = '';
+    }
+
+    function renderSuggestions(items, keyword, seq) {
+        if (!el.suggestions || seq !== suggestSeq) return;
+        el.suggestions.innerHTML = '';
+        if (!items.length || (el.lot.value || '').trim() !== keyword || !keyword) {
+            hideSuggestions();
+            return;
+        }
+        items.forEach(function (item) {
+            var row = document.createElement('div');
+            row.className = 'm-suggestion-item';
+            var main = document.createElement('div');
+            main.className = 'm-suggestion-main';
+            main.textContent = item.lot_no;
+            var sub = document.createElement('div');
+            sub.className = 'm-suggestion-sub';
+            sub.textContent = [item.pno, item.vehicle_type,
+                '剩余 ' + item.remaining_qty].filter(Boolean).join(' · ');
+            row.appendChild(main);
+            row.appendChild(sub);
+            row.addEventListener('mousedown', function (e) { e.preventDefault(); });
+            row.addEventListener('click', function () {
+                el.lot.value = item.lot_no;
+                hideSuggestions();
+                setLotInfo(item);
+                lookupLot();
+            });
+            el.suggestions.appendChild(row);
+        });
+        el.suggestions.style.display = 'block';
+    }
+
+    function suggestLots() {
+        if (!el.suggestions || !cfg.lotSuggestUrl) return;
+        var keyword = (el.lot.value || '').trim();
+        suggestSeq += 1;
+        var seq = suggestSeq;
+        clearTimeout(suggestTimer);
+        if (keyword.length < 2) {
+            hideSuggestions();
+            return;
+        }
+        suggestTimer = setTimeout(function () {
+            M.fetchJson(cfg.lotSuggestUrl + '?q=' + encodeURIComponent(keyword), {})
+                .then(function (res) {
+                    renderSuggestions((res && res.items) || [], keyword, seq);
+                })
+                .catch(function () {
+                    if (seq === suggestSeq) hideSuggestions();
+                });
+        }, 180);
+    }
+
     function lookupLot() {
         var lotNo = (el.lot.value || '').trim();
         if (!lotNo) return;
-        var pno = document.getElementById('v-pno');
-        var vehicle = document.getElementById('v-vehicle');
         var msg = document.getElementById('m-lot-msg');
-        pno.textContent = '查询中…';
-        vehicle.textContent = '—';
+        setLotInfo(null);
+        document.getElementById('v-plan-qty').textContent = '—';
+        document.getElementById('v-remain').textContent = '—';
         msg.textContent = '正在校验 LOT…';
         M.fetchJson(cfg.lotLookupUrl + '?lot_no=' + encodeURIComponent(lotNo), {})
             .then(function (res) {
                 if (!res.success) {
-                    pno.textContent = '—';
-                    vehicle.textContent = '—';
+                    setLotInfo(null);
                     msg.textContent = res.message || '未找到该 LOT';
                     return;
                 }
-                var info = res.item || {};
-                pno.textContent = info.pno || '—';
-                vehicle.textContent = info.vehicle_type || '—';
+                var info = res.item || res.data || {};
+                setLotInfo(info);
                 return M.fetchJson(cfg.statusCheckUrl + '?lot_no=' + encodeURIComponent(lotNo)
                     + '&check_qty=' + encodeURIComponent(el.qty.value || '1'), {})
                     .then(function (st) {
@@ -71,8 +139,7 @@
                     });
             })
             .catch(function () {
-                pno.textContent = '—';
-                vehicle.textContent = '—';
+                setLotInfo(null);
                 msg.textContent = '网络异常，恢复网络后重试';
             });
     }
@@ -92,7 +159,8 @@
         var error = validate(data);
         if (error) { M.showAlert(error, false); return; }
         var payload = {
-            lot_no: data.lot_no, check_at: data.check_at, check_qty: Number(data.check_qty),
+            lot_no: data.lot_no, pno: data.pno, vehicle_type: data.vehicle_type,
+            check_at: data.check_at, check_qty: Number(data.check_qty),
             checker: data.checker, operator: data.operator, remark: data.remark
         };
         flushing = true;
@@ -164,9 +232,17 @@
                 window.__mesDraftTimer = setTimeout(save, 300);
             });
         });
-        el.lot.addEventListener('change', lookupLot);
+        el.lot.addEventListener('input', suggestLots);
+        el.lot.addEventListener('change', function () {
+            hideSuggestions();
+            lookupLot();
+        });
         el.lot.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter') { e.preventDefault(); lookupLot(); }
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                hideSuggestions();
+                lookupLot();
+            }
         });
         el.qty.addEventListener('input', function () {
             var lotNo = (el.lot.value || '').trim();

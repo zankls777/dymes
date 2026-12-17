@@ -1074,22 +1074,25 @@ def _make_mobile_page_view(key):
             tenants = _tenant_list(user)
             tenant = tenants[0] if tenants else ''
         draft_key = f'mes_mobile_draft_{key}_v1'
+        mobile_cfg = {
+            'apiBase': f'/mes/api/{key}',
+            'lotLookupUrl': f'/mes/api/{key}/lot_lookup',
+            'statusCheckUrl': f'/mes/api/{key}/status-check',
+            'canAdd': _has_perm(user, perm_add),
+            'canEdit': _has_perm(user, perm_edit),
+            'canUnmask': _has_perm(user, PERM_PRODUCTION_UNMASK),
+            'defaultOperator': _default_operator(user),
+            'currentTenant': tenant,
+            'isAdmin': bool(getattr(user, 'is_admin', False)),
+            'draftKey': draft_key,
+            'key': key,
+        }
+        if key in ('production', 'quality'):
+            mobile_cfg['lotSuggestUrl'] = f'/mes/api/{key}/lot_suggestions'
         resp = make_response(render_template(
             f'mes_{key}_mobile.html',
             page_title=f'{cfg["title"]} · 手机填报',
-            mobile_cfg={
-                'apiBase': f'/mes/api/{key}',
-                'lotLookupUrl': f'/mes/api/{key}/lot_lookup',
-                'statusCheckUrl': f'/mes/api/{key}/status-check',
-                'canAdd': _has_perm(user, perm_add),
-                'canEdit': _has_perm(user, perm_edit),
-                'canUnmask': _has_perm(user, PERM_PRODUCTION_UNMASK),
-                'defaultOperator': _default_operator(user),
-                'currentTenant': tenant,
-                'isAdmin': bool(getattr(user, 'is_admin', False)),
-                'draftKey': draft_key,
-                'key': key,
-            },
+            mobile_cfg=mobile_cfg,
         ))
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         return resp
@@ -2179,6 +2182,68 @@ def _make_lot_lookup_view(perm_code, with_operator=False, with_price=False,
     return view
 
 
+def _lot_suggestions(cfg_key, qty_limit_func, perm_code):
+    """未完结（pending 且有剩余数量）LOT 输入联想公共查询。"""
+    user, err = _require_perm(perm_code)
+    if err:
+        return err
+    blocked = _tenant_blocked(user, PAGES[cfg_key])
+    if blocked:
+        return blocked
+
+    from app_factory import db
+    from models.plan_login import PlanLogin
+
+    keyword = (request.args.get('q') or request.args.get('keyword') or '').strip()
+    if not keyword:
+        return jsonify({'success': True, 'items': []})
+
+    query = db.session.query(
+        PlanLogin.lot_no, PlanLogin.pno, PlanLogin.vehicle_type,
+        PlanLogin.customer, db.func.sum(PlanLogin.plan_qty).label('plan_total')
+    ).filter(
+        PlanLogin.lot_no.isnot(None),
+        PlanLogin.lot_no != '',
+        PlanLogin.status != 'done',
+        PlanLogin.lot_no.like(f'%{keyword}%')
+    )
+    tenants = _tenant_list(user)
+    if tenants:
+        query = query.filter(PlanLogin.customer.in_(tenants))
+    rows = query.group_by(PlanLogin.lot_no, PlanLogin.pno,
+                          PlanLogin.vehicle_type, PlanLogin.customer).all()
+
+    items = []
+    for lot_no, pno, vehicle_type, customer, plan_total in rows:
+        if any(item['lot_no'] == lot_no for item in items):
+            continue
+        tenant = (customer or '').strip()
+        limit, _source, _detail = qty_limit_func(lot_no, tenant=tenant)
+        if not limit or limit <= 0:
+            continue
+        items.append({
+            'lot_no': lot_no or '',
+            'pno': pno or '',
+            'vehicle_type': vehicle_type or '',
+            'customer': tenant,
+            'plan_qty': plan_total or 0,
+            'remaining_qty': limit,
+        })
+        if len(items) >= 10:
+            break
+    return jsonify({'success': True, 'items': items})
+
+
+def production_lot_suggestions():
+    """GET /mes/api/production/lot_suggestions?q=xxx 未完结 LOT 输入联想。"""
+    return _lot_suggestions('production', _prod_inbound_qty_limit, 'can_mes_production')
+
+
+def quality_lot_suggestions():
+    """GET /mes/api/quality/lot_suggestions?q=xxx 未完结 LOT 输入联想。"""
+    return _lot_suggestions('quality', _quality_qty_limit, 'can_mes_quality')
+
+
 def plan_lot_lookup():
     """GET /mes/api/plan/lot_lookup?lot_no=xxx 计划登录用 LOT 反查。
 
@@ -2277,6 +2342,127 @@ def quality_lot_lookup():
                                 if scope_tenants else [])
 
     return jsonify({'success': True, 'found': True, 'data': data})
+
+
+def _collect_quality_pending(user):
+    """收集已入库未包装完的 LOT 清单（供页面展示与 Excel 导出共用）。"""
+    from app_factory import db
+    from models.plan_login import PlanLogin
+    from models.production_inbound import ProductionInbound
+    from models.quality_check import QualityCheck
+
+    tenants = _tenant_list(user)
+
+    def _grouped(model, qty_field, tenant_field):
+        q = db.session.query(
+            model.lot_no, tenant_field, db.func.coalesce(db.func.sum(qty_field), 0)
+        ).filter(model.lot_no.isnot(None), model.lot_no != '')
+        if tenants:
+            q = q.filter(tenant_field.in_(tenants))
+        return {(lot, (t or '')): int(total or 0)
+                for lot, t, total in q.group_by(model.lot_no, tenant_field).all()}
+
+    inbound_map = _grouped(ProductionInbound, ProductionInbound.inbound_qty,
+                           ProductionInbound.tenant)
+    packed_map = _grouped(QualityCheck, QualityCheck.check_qty, QualityCheck.tenant)
+    plan_map = _grouped(PlanLogin, PlanLogin.plan_qty, PlanLogin.customer)
+    # 品番/车种按 LOT + 业体取计划登录资料（同 LOT 多笔取任一）
+    info_map = {}
+    plan_q = db.session.query(PlanLogin.lot_no, PlanLogin.customer,
+                              PlanLogin.pno, PlanLogin.vehicle_type)
+    if tenants:
+        plan_q = plan_q.filter(PlanLogin.customer.in_(tenants))
+    for lot, tenant, pno, vehicle in plan_q.all():
+        info_map.setdefault((lot, (tenant or '')), (pno or '', vehicle or ''))
+
+    # 入库记录也可能未登录计划：此时计划数量为 0，无法判定完成，按未包装完展示
+    items = []
+    for key in sorted(set(inbound_map) | set(packed_map)):
+        lot, tenant = key
+        inbound = inbound_map.get(key, 0)
+        packed = packed_map.get(key, 0)
+        plan = plan_map.get(key, 0)
+        if inbound <= 0:
+            continue
+        # 已包装达到计划数量视为完成；计划数量为 0（未登录计划）时持续展示
+        if plan > 0 and packed >= plan:
+            continue
+        pno, vehicle = info_map.get(key, ('', ''))
+        items.append({
+            'lot_no': lot, 'tenant': tenant, 'pno': pno, 'vehicle_type': vehicle,
+            'plan_qty': plan, 'inbound_qty': inbound, 'packed_qty': packed,
+            'remain_qty': max(plan - packed, 0) if plan > 0 else None,
+        })
+    items.sort(key=lambda it: (it['lot_no'], it['tenant']))
+    return items
+
+
+def quality_pending_lots():
+    """GET /mes/api/quality/pending_lots 已入库未包装完的 LOT 清单。
+
+    口径：按 LOT + 业体统计
+      生产入库数量 = ProductionInbound.inbound_qty 合计
+      包装数量 = QualityCheck.check_qty 合计
+      计划数量 = PlanLogin.plan_qty 合计（未登录计划按 0，仍允许展示待包装）
+    只返回已生产入库（inbound > 0）且 包装数量 < 计划数量 的 LOT，
+    包装达到计划数量后自动从清单消失（"长久显示"直到完成）。
+    非管理员按授权业体隔离。
+    """
+    user, err = _require_perm('can_mes_quality')
+    if err:
+        return err
+    blocked = _tenant_blocked(user, PAGES['quality'])
+    if blocked:
+        return blocked
+    return jsonify({'success': True, 'items': _collect_quality_pending(user)})
+
+
+def quality_pending_lots_export():
+    """GET /mes/api/quality/pending_lots/export 待包装清单导出 Excel。"""
+    user, err = _require_perm('can_mes_quality_download')
+    if err:
+        return err
+    blocked = _tenant_blocked(user, PAGES['quality'])
+    if blocked:
+        return blocked
+
+    from flask import send_file
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill, Alignment
+    except ImportError:
+        return jsonify({'success': False, 'message': '服务器缺少 openpyxl 依赖'}), 500
+
+    items = _collect_quality_pending(user)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '待包装清单'
+    headers = ['LOT NO', '业体', '品番', '车种', '计划数量', '已入库', '已包装', '剩余待包装']
+    ws.append(headers)
+    head_font = Font(bold=True, color='FFFFFF')
+    head_fill = PatternFill('solid', fgColor='2E7D32')
+    center = Alignment(horizontal='center', vertical='center')
+    for cell in ws[1]:
+        cell.font = head_font
+        cell.fill = head_fill
+        cell.alignment = center
+    for item in items:
+        ws.append([
+            item['lot_no'], item['tenant'], item['pno'], item['vehicle_type'],
+            item['plan_qty'], item['inbound_qty'], item['packed_qty'],
+            item['remain_qty'] if item['remain_qty'] is not None else '未登录计划',
+        ])
+    for i, width in enumerate([22, 18, 20, 14, 12, 12, 12, 14], start=1):
+        ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = width
+    ws.freeze_panes = 'A2'
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(
+        buf, as_attachment=True,
+        download_name='待包装清单.xlsx',
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
 def production_operators():
@@ -2597,6 +2783,18 @@ mes_mod_bp.add_url_rule(
 mes_mod_bp.add_url_rule(
     '/api/plan/lot_lookup', endpoint='plan_lot_lookup',
     view_func=plan_lot_lookup, methods=['GET'])
+mes_mod_bp.add_url_rule(
+    '/api/production/lot_suggestions', endpoint='production_lot_suggestions',
+    view_func=production_lot_suggestions, methods=['GET'])
+mes_mod_bp.add_url_rule(
+    '/api/quality/lot_suggestions', endpoint='quality_lot_suggestions',
+    view_func=quality_lot_suggestions, methods=['GET'])
+mes_mod_bp.add_url_rule(
+    '/api/quality/pending_lots', endpoint='quality_pending_lots',
+    view_func=quality_pending_lots, methods=['GET'])
+mes_mod_bp.add_url_rule(
+    '/api/quality/pending_lots/export', endpoint='quality_pending_lots_export',
+    view_func=quality_pending_lots_export, methods=['GET'])
 mes_mod_bp.add_url_rule(
     '/api/production/lot_lookup', endpoint='production_lot_lookup',
     view_func=production_lot_lookup, methods=['GET'])

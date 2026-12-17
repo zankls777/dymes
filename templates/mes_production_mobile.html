@@ -25,6 +25,12 @@
         .m-btn { width: 100%; min-height: 50px; font-size: 1.05rem; font-weight: 700; border-radius: 10px; }
         .m-draft { display: none; border-left: 4px solid #ffc107; }
         #m-alert { display: none; position: sticky; top: 0; z-index: 20; border-radius: 8px; }
+        .m-suggestions { display: none; margin-top: 4px; border: 1px solid #ced4da; border-radius: 8px; background: #fff; overflow: hidden; }
+        .m-suggestion-item { padding: 10px; border-bottom: 1px solid #e9ecef; cursor: pointer; }
+        .m-suggestion-item:last-child { border-bottom: none; }
+        .m-suggestion-item:active { background: #e7f1ff; }
+        .m-suggestion-main { font-size: 1rem; font-weight: 700; color: #212529; }
+        .m-suggestion-sub { font-size: .82rem; color: #6c757d; margin-top: 2px; }
     </style>
 </head>
 <body>
@@ -51,6 +57,7 @@
             <div class="m-row">
                 <label class="m-label" for="f-lot">LOT NO（扫码）</label>
                 <input id="f-lot" class="m-input scan-input" autocomplete="off" placeholder="扫描或输入 LOT">
+                <div id="m-lot-suggestions" class="m-suggestions"></div>
                 <div id="m-lot-msg" class="m-hint">等待扫码…</div>
             </div>
             <div class="m-info">

@@ -27,6 +27,40 @@
 
         <div class="row">
             <div class="col-lg-12">
+                <div class="card mb-3" id="pending-card">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <h6 class="mb-0"><i class="fa fa-clock-o mr-1 text-warning"></i>待包装清单 <span class="badge bg-warning text-dark" id="pending-count">0</span></h6>
+                        <div>
+                            <button type="button" class="btn btn-sm btn-outline-success mr-1" id="btn-pending-export">
+                                <i class="fa fa-file-excel-o mr-1"></i>导出Excel
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="btn-pending-refresh">
+                                <i class="fa fa-refresh mr-1"></i>刷新
+                            </button>
+                        </div>
+                    </div>
+                    <div class="card-body p-0">
+                        <div class="table-responsive">
+                            <table class="table table-hover table-sm align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>LOT NO</th><th>品番</th><th>车种</th>
+                                        <th>计划数量</th><th>已入库</th><th>已包装</th><th>剩余待包装</th>
+                                        <th style="width:120px;">操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="pending-tbody">
+                                    <tr><td colspan="8" class="text-center text-muted py-3">加载中…</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="row">
+            <div class="col-lg-12">
                 <div class="card">
                     <div class="card-header">
                         <div class="d-flex justify-content-between align-items-center">
@@ -196,6 +230,7 @@
 
         const modal = new bootstrap.Modal(document.getElementById('item-modal'));
         const tbody = document.getElementById('list-tbody');
+        const pendingTbody = document.getElementById('pending-tbody');
 
         function esc(s) {
             return (s === null || s === undefined) ? '' : String(s)
@@ -224,6 +259,52 @@
             if (extra) Object.keys(extra).forEach(k => qs.set(k, extra[k]));
             return qs;
         }
+
+        // 待包装清单：已入库但未包装完的 LOT，包装达计划数后自动消失
+        function loadPending() {
+            fetch(API + '/pending_lots')
+                .then(r => r.json())
+                .then(res => {
+                    if (!res.success) { pendingTbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-3">加载失败</td></tr>'; return; }
+                    const items = res.items || [];
+                    document.getElementById('pending-count').textContent = items.length;
+                    if (!items.length) {
+                        pendingTbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-3">暂无待包装 LOT</td></tr>';
+                        return;
+                    }
+                    pendingTbody.innerHTML = items.map(p => {
+                        const remain = p.remain_qty === null || p.remain_qty === undefined
+                            ? '<span class="text-muted">未登录计划</span>'
+                            : `<span class="text-danger font-weight-bold">${p.remain_qty}</span>`;
+                        return `<tr>
+                            <td class="text-nowrap">${esc(p.lot_no)}</td>
+                            <td>${esc(p.pno)}</td>
+                            <td>${esc(p.vehicle_type)}</td>
+                            <td>${p.plan_qty || 0}</td>
+                            <td>${p.inbound_qty || 0}</td>
+                            <td>${p.packed_qty || 0}</td>
+                            <td>${remain}</td>
+                            <td><button type="button" class="btn btn-sm btn-outline-primary" data-pack="${esc(p.lot_no)}">去包装</button></td>
+                        </tr>`;
+                    }).join('');
+                })
+                .catch(() => {
+                    pendingTbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-3">加载失败</td></tr>';
+                });
+        }
+
+        // 「去包装」：打开发新增弹窗并预填 LOT，自动反查带出品番/车种
+        pendingTbody.addEventListener('click', e => {
+            const lot = e.target.getAttribute('data-pack');
+            if (!lot) return;
+            openModal(null);
+            document.getElementById('f-lot').value = lot;
+            lookupLot();
+        });
+        document.getElementById('btn-pending-refresh').addEventListener('click', loadPending);
+        document.getElementById('btn-pending-export').addEventListener('click', function () {
+            window.location.href = API + '/pending_lots/export';
+        });
 
         function load(page) {
             curPage = page || 1;
@@ -474,7 +555,7 @@
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(payload)
             }).then(r => r.json()).then(res => {
-                if (res.success) { modal.hide(); load(id ? curPage : 1); }
+                if (res.success) { modal.hide(); load(id ? curPage : 1); loadPending(); }
                 else alert(res.message || '保存失败');
             }).catch(() => alert('保存失败'));
         }
@@ -564,6 +645,7 @@
         });
 
         load(1);
+        loadPending();
     })();
     </script>
 </body>

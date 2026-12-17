@@ -49,6 +49,7 @@ class MesMobileApiTestCase(unittest.TestCase):
             'can_mes_plan', 'can_mes_plan_add',
             'can_mes_production', 'can_mes_production_add', 'can_mes_production_edit',
             'can_mes_quality', 'can_mes_quality_add', 'can_mes_quality_edit',
+            'can_mes_quality_download',
         ])
         invalidate_user_permission_cache()
         self.admin_client = self._client_for(self.admin)
@@ -94,7 +95,10 @@ class MesMobileApiTestCase(unittest.TestCase):
             'plan_date': '2026-12-10', 'customer': customer,
         })
         self.assertEqual(resp.status_code, 200, resp.get_json())
-        return PlanLogin.query.filter_by(lot_no=lot_no, customer=customer).one()
+        plan = PlanLogin.query.filter_by(lot_no=lot_no, customer=customer).one()
+        plan.vehicle_type = 'V1'
+        db.session.commit()
+        return plan
 
     def _production_payload(self, lot_no='LOT-M', qty=10, **extra):
         payload = {'lot_no': lot_no, 'pno': 'P-100', 'vehicle_type': 'V1',
@@ -210,6 +214,98 @@ class MesMobileApiTestCase(unittest.TestCase):
         self.assertEqual(plan.status, 'done')
 
     # ---------------- 移动页 ----------------
+    def test_lot_suggestions_open_lots_only(self):
+        self._create_plan(lot_no='LOT-OPEN', qty=100)
+        self._create_plan(lot_no='LOT-REMAIN', qty=100)
+        closed = self._create_plan(lot_no='LOT-CLOSED', qty=10)
+        self.client.post('/mes/api/production', json=self._production_payload(
+            lot_no='LOT-REMAIN', qty=10))
+        self.client.post('/mes/api/quality', json=self._quality_payload(
+            lot_no='LOT-CLOSED', qty=10))
+        db.session.expire_all()
+        db.session.refresh(closed)
+        self.assertEqual(closed.status, 'done')
+
+        res = self.client.get('/mes/api/production/lot_suggestions',
+                              query_string={'q': 'OPEN'})
+        self.assertEqual(res.status_code, 200, res.get_json())
+        items = res.get_json()['items']
+        self.assertEqual([item['lot_no'] for item in items], ['LOT-OPEN'])
+        self.assertEqual(items[0]['pno'], 'P-100')
+        self.assertEqual(items[0]['vehicle_type'], 'V1')
+
+        remain = self.client.get('/mes/api/production/lot_suggestions',
+                                 query_string={'q': 'REMAIN'}).get_json()['items']
+        self.assertEqual(len(remain), 1)
+        self.assertEqual(remain[0]['remaining_qty'], 90)
+
+        for keyword in ('P-100', 'V1'):
+            hits = self.client.get('/mes/api/production/lot_suggestions',
+                                   query_string={'q': keyword}).get_json()['items']
+            self.assertEqual(hits, [])
+
+        empty = self.client.get('/mes/api/production/lot_suggestions',
+                                query_string={'q': ''}).get_json()
+        self.assertEqual(empty['items'], [])
+
+        quality = self.client.get('/mes/api/quality/lot_suggestions',
+                                  query_string={'q': 'OPEN'}).get_json()
+        self.assertEqual([item['lot_no'] for item in quality['items']], ['LOT-OPEN'])
+        quality_closed = self.client.get('/mes/api/quality/lot_suggestions',
+                                         query_string={'q': 'CLOSED'}).get_json()
+        self.assertEqual(quality_closed['items'], [])
+
+    def test_quality_pending_lots(self):
+        self._create_plan(lot_no='LOT-PENDING', qty=100)
+        self._create_plan(lot_no='LOT-DONE', qty=50)
+        self._create_plan(lot_no='LOT-NOINBOUND', qty=100)
+        self.client.post('/mes/api/production', json=self._production_payload(
+            lot_no='LOT-PENDING', qty=60))
+        self.client.post('/mes/api/quality', json=self._quality_payload(
+            lot_no='LOT-PENDING', qty=10))
+        self.client.post('/mes/api/production', json=self._production_payload(
+            lot_no='LOT-DONE', qty=50))
+        self.client.post('/mes/api/quality', json=self._quality_payload(
+            lot_no='LOT-DONE', qty=50))
+
+        res = self.client.get('/mes/api/quality/pending_lots')
+        self.assertEqual(res.status_code, 200, res.get_json())
+        items = {i['lot_no']: i for i in res.get_json()['items']}
+        self.assertIn('LOT-PENDING', items)
+        self.assertNotIn('LOT-DONE', items)
+        self.assertNotIn('LOT-NOINBOUND', items)
+        pending = items['LOT-PENDING']
+        self.assertEqual(pending['plan_qty'], 100)
+        self.assertEqual(pending['inbound_qty'], 60)
+        self.assertEqual(pending['packed_qty'], 10)
+        self.assertEqual(pending['remain_qty'], 90)
+        self.assertEqual(pending['pno'], 'P-100')
+        self.assertEqual(pending['vehicle_type'], 'V1')
+
+        # 导出 Excel：内容与清单一致（此时 LOT-PENDING 尚未包装完）
+        from io import BytesIO
+        from openpyxl import load_workbook
+        resp = self.client.get('/mes/api/quality/pending_lots/export')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('spreadsheetml', resp.content_type)
+        wb = load_workbook(BytesIO(resp.data))
+        ws = wb['待包装清单']
+        rows = list(ws.values)
+        self.assertEqual(rows[0][0], 'LOT NO')
+        exported_lots = [r[0] for r in rows[1:]]
+        self.assertIn('LOT-PENDING', exported_lots)
+        self.assertNotIn('LOT-DONE', exported_lots)
+
+        # 补包装至计划数后自动从清单消失
+        self.client.post('/mes/api/quality', json=self._quality_payload(
+            lot_no='LOT-PENDING', qty=90))
+        items2 = {i['lot_no'] for i in self.client.get(
+            '/mes/api/quality/pending_lots').get_json()['items']}
+        self.assertNotIn('LOT-PENDING', items2)
+
+        blocked = self.no_tenant_client.get('/mes/api/quality/pending_lots')
+        self.assertEqual(blocked.status_code, 403)
+
     def test_mobile_pages(self):
         for key in ('production', 'quality'):
             resp = self.client.get(f'/mes/{key}/mobile')
