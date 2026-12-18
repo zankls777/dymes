@@ -467,6 +467,16 @@
             }
 
             // ---- 返回确认记录列表 ----
+            // 本地日期字符串（避免 toISOString 的 UTC 时区偏差）
+            function fmtDate(d) {
+                return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            }
+            // 默认时间段：最近三天（当天及前两天），首尾均含
+            function defaultRange() {
+                const now = new Date();
+                const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+                return { start: fmtDate(start), end: fmtDate(now) };
+            }
             // 列表筛选参数：关键字 + 确认时间段（含首尾两天）
             function listParams() {
                 const p = new URLSearchParams();
@@ -543,11 +553,12 @@
             const confirmBtn = document.getElementById('confirmBtn');
             if (confirmBtn) confirmBtn.addEventListener('click', doConfirm);
             document.getElementById('refreshBtn').addEventListener('click', loadList);
-            // 清除筛选：关键字置空、日期恢复为当天默认值后重新查询
+            // 清除筛选：关键字置空、日期恢复为默认区间（最近三天）后重新查询
             document.getElementById('clearFilterBtn').addEventListener('click', function() {
                 document.getElementById('searchInput').value = '';
-                document.getElementById('startDate').value = today;
-                document.getElementById('endDate').value = today;
+                const r = defaultRange();
+                document.getElementById('startDate').value = r.start;
+                document.getElementById('endDate').value = r.end;
                 loadList();
             });
             document.getElementById('searchInput').addEventListener('keydown', function(e) {
@@ -673,11 +684,10 @@
             photoBatchBtn.addEventListener('click', () => photoBatchInput.click());
             photoBatchInput.addEventListener('change', e => runPhotoBatch(e.target.files));
 
-            // 页面加载：开始/结束日期默认当天（使用本地日期，避免 UTC 时区偏差）
-            const now = new Date();
-            const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-            document.getElementById('startDate').value = today;
-            document.getElementById('endDate').value = today;
+            // 页面加载：日期默认最近三天（含当天），用户可手动改选区间
+            const def = defaultRange();
+            document.getElementById('startDate').value = def.start;
+            document.getElementById('endDate').value = def.end;
             loadList();
             scanInput.focus();
         })();
