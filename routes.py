@@ -8068,12 +8068,16 @@ def _wire_same_drawing_circuits(part_no, eo, circuit):
     return [circuit]
 
 
-def _wire_return_cascade_siblings(lot_no, circuit_no, uid, op_name, lot_info=None):
+def _wire_return_cascade_siblings(lot_no, circuit_no, uid, op_name, lot_info=None,
+                                  no_data=False):
     """同图纸管理编号(SetCode)级联返回：只扫描一个回路时，同图纸其他回路默认也返回。
 
     - 同图纸回路以 sub_list 的 SetCode 为准（快照 set_code 大量缺失，不能单独依赖），
       快照兄弟回路作为补充，两者取并集；
-    - 仅级联本 LOT 已录入或已快照的回路（数据下载页可见行），不为完全未录入回路建档；
+    - 有数据时仅级联本 LOT 已录入或已快照的回路（数据下载页可见行），
+      不为完全未录入回路建档；
+    - no_data=True（扫描回路在数据下载中无数据）时：只按 SetCode 判定同图纸，
+      且不再要求兄弟回路在本 LOT 已录入，使无数据扫描也能带出同图纸回路；
     - 已确认过的兄弟回路保留原数据（数量可能为手填），不覆盖；
     - 品番/规格/颜色/长度/配线区分/数量按各兄弟回路自身比对数据同步。
     """
@@ -8085,30 +8089,33 @@ def _wire_return_cascade_siblings(lot_no, circuit_no, uid, op_name, lot_info=Non
     part_no = ((lot_info or {}).get('part_no') or '').strip()
     eo = ((lot_info or {}).get('jx_eo') or '').strip()
 
-    # 同图纸回路集合：sub_list SetCode 精确判定 + 快照兄弟回路补充
+    # 同图纸回路集合：无数据时仅 SetCode 精确判定；有数据时并集快照兄弟回路
     circuits = set()
     if part_no and eo:
         for c in (_wire_same_drawing_circuits(part_no, eo, current) or []):
             if c and c.strip():
                 circuits.add(c.strip().upper())
-    for s in (_wire_snapshot_sibling_circuits(lot_no, current) or []):
-        sc = (s.get('circuit') or '').strip().upper()
-        if sc:
-            circuits.add(sc)
+    if not no_data:
+        for s in (_wire_snapshot_sibling_circuits(lot_no, current) or []):
+            sc = (s.get('circuit') or '').strip().upper()
+            if sc:
+                circuits.add(sc)
     circuits.discard(current)
     if not circuits:
         return 0
 
-    # 本 LOT 可见回路（已录入号机行或已固化快照）
-    visible = set()
-    for (c,) in db.session.query(WireScanRecord.circuit_no).filter(WireScanRecord.lot_no == lot_no):
-        if c and c.strip():
-            visible.add(c.strip().upper())
-    for (c,) in db.session.query(WireScanDetail.circuit_no).filter(WireScanDetail.lot_no == lot_no):
-        if c and c.strip():
-            visible.add(c.strip().upper())
+    if not no_data:
+        # 本 LOT 可见回路（已录入号机行或已固化快照）
+        visible = set()
+        for (c,) in db.session.query(WireScanRecord.circuit_no).filter(WireScanRecord.lot_no == lot_no):
+            if c and c.strip():
+                visible.add(c.strip().upper())
+        for (c,) in db.session.query(WireScanDetail.circuit_no).filter(WireScanDetail.lot_no == lot_no):
+            if c and c.strip():
+                visible.add(c.strip().upper())
+        circuits = circuits & visible
 
-    for s_circ in sorted(circuits & visible):
+    for s_circ in sorted(circuits):
         exists = (WireReturnConfirm.query
                   .filter(WireReturnConfirm.lot_no == lot_no,
                           db.func.upper(WireReturnConfirm.circuit_no) == s_circ)
@@ -8376,9 +8383,11 @@ def wire_return_confirm_save():
             db.session.commit()
             updated = True
         # 同图纸管理编号级联：只扫一个回路时，其他回路默认也返回（失败不影响本次确认）
+        # 无数据扫描时同样带出同图纸兄弟回路（仅按 SetCode 判定）
         siblings = 0
         try:
-            siblings = _wire_return_cascade_siblings(lot_no, circuit_no, uid, op_name, lot_info)
+            siblings = _wire_return_cascade_siblings(
+                lot_no, circuit_no, uid, op_name, lot_info, no_data=not matched)
         except Exception as cascade_err:
             db.session.rollback()
             current_app.logger.warning(f'同图纸回路级联返回失败(已跳过): {cascade_err}')
