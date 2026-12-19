@@ -32,10 +32,12 @@
                         <div class="d-flex justify-content-between align-items-center">
                             <h5 class="card-title mb-0"><i class="fa fa-jpy mr-1 text-primary"></i>{{ page_title }}</h5>
                             <div class="d-flex gap-2">
-                                <!-- 业体主数据维护入口（从计划登录页迁移至此） -->
+                                <!-- 业体主数据维护入口（从计划登录页迁移至此，需「业体维护」权限） -->
+                                {% if can_customer %}
                                 <button type="button" class="btn btn-outline-secondary" id="btn-cust-manage">
                                     <i class="fa fa-cog mr-1"></i> 业体维护
                                 </button>
+                                {% endif %}
                                 {% if can_add %}
                                 <button type="button" class="btn btn-primary" id="btn-add">
                                     <i class="fa fa-plus mr-1"></i> 新增
@@ -51,6 +53,11 @@
                                 {% if can_download %}
                                 <button type="button" class="btn btn-success" id="btn-export">
                                     <i class="fa fa-download mr-1"></i> 导出CSV
+                                </button>
+                                {% endif %}
+                                {% if can_delete %}
+                                <button type="button" class="btn btn-outline-danger" id="btn-batch-del" disabled>
+                                    <i class="fa fa-trash mr-1"></i> 批量删除
                                 </button>
                                 {% endif %}
                             </div>
@@ -84,6 +91,11 @@
                             <table class="table table-hover table-sm align-middle">
                                 <thead class="table-light">
                                     <tr>
+                                        {% if can_delete %}
+                                        <th style="width:36px;" class="text-center">
+                                            <input type="checkbox" id="check-all" title="全选本页">
+                                        </th>
+                                        {% endif %}
                                         <th>生效日期</th>
                                         <th>品番</th>
                                         <th>车种</th>
@@ -326,7 +338,8 @@
         const CAN_EDIT = {{ 'true' if can_edit else 'false' }};
         const CAN_DELETE = {{ 'true' if can_delete else 'false' }};
         const PER_PAGE = 20;
-        const COLS = 10;
+        // 列数：有删除权限时多出勾选列
+        const COLS = CAN_DELETE ? 11 : 10;
         let curPage = 1;
         let cache = {};
 
@@ -359,6 +372,8 @@
                 .then(r => r.json())
                 .then(res => {
                     if (!res.success) { alert(res.message || '加载失败'); return; }
+                    // 批量删除后当前页可能已越界：自动回退到上一页
+                    if (!res.items.length && res.page > 1) { load(res.page - 1); return; }
                     renderRows(res.items);
                     renderPager(res.page, res.pages, res.total);
                 })
@@ -371,13 +386,18 @@
             items.forEach(i => { cache.items[i.id] = i; });
             if (!items.length) {
                 tbody.innerHTML = '<tr><td colspan="' + COLS + '" class="text-center text-muted py-4">暂无数据</td></tr>';
+                syncSelState();
                 return;
             }
             tbody.innerHTML = items.map(g => {
                 let ops = '';
                 if (CAN_EDIT) ops += `<button class="btn btn-sm btn-outline-primary mr-1" data-edit="${g.id}">编辑</button>`;
                 if (CAN_DELETE) ops += `<button class="btn btn-sm btn-outline-danger" data-del="${g.id}">删除</button>`;
+                // 勾选列仅在具备删除权限时渲染
+                const check = CAN_DELETE
+                    ? `<td class="text-center"><input type="checkbox" class="row-check" value="${g.id}"></td>` : '';
                 return `<tr>
+                    ${check}
                     <td>${esc(g.effective_date)}</td>
                     <td>${esc(g.pno)}</td>
                     <td>${esc(g.vehicle_type)}</td>
@@ -390,6 +410,18 @@
                     <td>${ops || '-'}</td>
                 </tr>`;
             }).join('');
+            syncSelState();
+        }
+
+        // 同步「批量删除」按钮与全选框状态（仅统计当前页勾选）
+        function syncSelState() {
+            if (!CAN_DELETE) return;
+            const checks = tbody.querySelectorAll('input.row-check');
+            const checked = tbody.querySelectorAll('input.row-check:checked');
+            const btn = document.getElementById('btn-batch-del');
+            if (btn) btn.disabled = checked.length === 0;
+            const all = document.getElementById('check-all');
+            if (all) all.checked = checks.length > 0 && checked.length === checks.length;
         }
 
         // 通用分页 HTML：首页/末页 + 当前页前后 2 页，超出用省略号
@@ -565,7 +597,9 @@
             document.getElementById('c-active').value = '1';
         }
 
-        document.getElementById('btn-cust-manage').addEventListener('click', () => {
+        // 业体维护入口按「业体维护」权限渲染，无权限时元素不存在
+        const btnCustManage = document.getElementById('btn-cust-manage');
+        if (btnCustManage) btnCustManage.addEventListener('click', () => {
             resetCustForm();
             loadCustAdmin();
             custModal.show();
@@ -643,6 +677,49 @@
                 del(delId);
             }
         });
+
+        // ---------------- 批量删除 ----------------
+        if (CAN_DELETE) {
+            // 行勾选变化：同步按钮与全选框
+            tbody.addEventListener('change', e => {
+                if (e.target.classList.contains('row-check')) syncSelState();
+            });
+            const checkAll = document.getElementById('check-all');
+            if (checkAll) checkAll.addEventListener('change', function() {
+                tbody.querySelectorAll('input.row-check')
+                    .forEach(cb => { cb.checked = this.checked; });
+                syncSelState();
+            });
+            const btnBatchDel = document.getElementById('btn-batch-del');
+            if (btnBatchDel) btnBatchDel.addEventListener('click', async function() {
+                const ids = [...tbody.querySelectorAll('input.row-check:checked')].map(cb => cb.value);
+                if (!ids.length) return;
+                if (!confirm(`确认删除选中的 ${ids.length} 条单价记录？该操作不可恢复。`)) return;
+                const btn = this;
+                btn.disabled = true;
+                const oldText = btn.innerHTML;
+                btn.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i>删除中…';
+                try {
+                    const res = await fetch(API + '/batch_delete', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({ids})
+                    }).then(r => r.json());
+                    if (res.success) {
+                        // 删除后重新加载当前页；页码越界时回退一页
+                        load(curPage);
+                    } else {
+                        alert(res.message || '删除失败');
+                    }
+                } catch (err) {
+                    alert('删除失败');
+                } finally {
+                    // 无论成功失败都恢复按钮，避免一直停留在「删除中…」
+                    btn.innerHTML = oldText;
+                    syncSelState();
+                }
+            });
+        }
 
         document.getElementById('pager').addEventListener('click', e => {
             e.preventDefault();

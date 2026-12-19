@@ -593,6 +593,8 @@ def _make_page_view(key):
             can_edit=_has_perm(user, perm_edit),
             can_delete=_has_perm(user, perm_delete),
             can_download=_has_perm(user, perm_download),
+            # 业体维护入口（单价登陆页）使用独立权限项
+            can_customer=_has_perm(user, 'can_mes_price_customer'),
             # 生产入库：单价是否可见（未授权则列表/弹窗均打码）
             can_unmask=_has_perm(user, PERM_PRODUCTION_UNMASK),
             # 生产入库：默认作业者按登录账号预填（其他页面忽略该变量）
@@ -1247,6 +1249,47 @@ def _make_delete_view(key):
 
     view.__name__ = f'{key}_delete'
     return view
+
+
+def price_batch_delete():
+    """POST /mes/api/price/batch_delete 批量删除单价记录。
+
+    请求体：{'ids': [int, ...]}
+    权限与单条删除一致（can_mes_price_delete），并沿用业体隔离：
+    非管理员只能删除自己授权业体内的记录，越权 id 直接忽略。
+    """
+    user, err = _require_perm('can_mes_price_delete')
+    if err:
+        return err
+
+    cfg = PAGES['price']
+    err = _tenant_blocked(user, cfg)
+    if err:
+        return err
+
+    from app_factory import db
+    from models.unit_price import UnitPrice
+
+    data = request.get_json(silent=True) or {}
+    raw_ids = data.get('ids') or []
+    # 仅保留合法正整数主键并去重
+    ids = list(dict.fromkeys(int(i) for i in raw_ids if str(i).isdigit()))
+    if not ids:
+        return jsonify({'success': False, 'message': '未选择要删除的记录'}), 400
+
+    query = UnitPrice.query.filter(UnitPrice.id.in_(ids))
+    # 业体隔离：非管理员仅能命中授权业体，其余按不存在处理
+    if not getattr(user, 'is_admin', False):
+        query = query.filter(UnitPrice.customer.in_(_tenant_list(user)))
+    records = query.all()
+    if not records:
+        return jsonify({'success': False, 'message': '记录不存在或无权删除'}), 404
+
+    for record in records:
+        db.session.delete(record)
+    db.session.commit()
+    return jsonify({'success': True, 'deleted': len(records)})
+
 
 
 def _make_export_view(key):
@@ -2558,11 +2601,15 @@ def customer_list():
 
 
 # --------------------------------------------------------------------------
-# 业体主数据维护：列表 / 新增 / 编辑 / 删除（复用页面访问权限）
+# 业体主数据维护：列表 / 新增 / 编辑 / 删除
+# 入口在单价登陆页，使用独立权限项 can_mes_price_customer 控制
 # --------------------------------------------------------------------------
+PERM_PRICE_CUSTOMER = 'can_mes_price_customer'
+
+
 def _customer_require(extra_perm=None):
-    """业体维护权限：页面访问权限即可，新增/编辑/删除沿用同一权限。"""
-    return _require_perm(extra_perm or 'can_mes_plan')
+    """业体维护权限：需单独授予「业体维护」权限（can_mes_price_customer）。"""
+    return _require_perm(extra_perm or PERM_PRICE_CUSTOMER)
 
 
 def customer_admin_list():
@@ -2863,6 +2910,11 @@ def _mes_api_http_error(e):
         return e
     return jsonify({'success': False, 'message': e.description or '请求失败'}), e.code
 
+
+# 单价批量删除（单价登陆页列表勾选后一次删除多条）
+mes_mod_bp.add_url_rule(
+    '/api/price/batch_delete', endpoint='price_batch_delete',
+    view_func=price_batch_delete, methods=['POST'])
 
 # 单价倍数规则（单价登陆页维护）
 mes_mod_bp.add_url_rule(

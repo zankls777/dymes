@@ -319,6 +319,7 @@ PERMISSION_CATALOG = [
     _p('can_mes_price_edit', '编辑单价', 'mes_price', 'action', 30),
     _p('can_mes_price_delete', '删除单价', 'mes_price', 'action', 40),
     _p('can_mes_price_download', '导出单价', 'mes_price', 'action', 50),
+    _p('can_mes_price_customer', '业体维护', 'mes_price', 'action', 60),
 ]
 
 # 权限编码集合，供快速校验
