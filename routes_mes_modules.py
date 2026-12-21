@@ -1708,12 +1708,13 @@ def _import_rows(user, cfg, rows, field_to_header, required, allow_blank_price=F
         # 计划登录：同一 LOT 默认只允许登录一次（DB 已有或本批次重复）
         if cfg is PAGES.get('plan'):
             lot_no = (data.get('lot_no') or '').strip()
+            # Excel 导入强制判重：重复上传/同文件重复行均不得新增计划
             msg = _plan_lot_duplicate_error(user, lot_no, batch_lots=batch_plan_lots,
-                                            tenant=tenant)
+                                            tenant=tenant, allow_multi=False)
             if msg:
                 errors.append({'row': row_no, 'message': msg})
                 continue
-            batch_plan_lots.add(lot_no)
+            batch_plan_lots.add((lot_no, (tenant or '').strip()))
             # 计划登录：品番未登录单价时告警（仍允许导入），避免结算时才发现无价
             pno = (data.get('pno') or '').strip()
             cache_key = (pno, tenant or '')
@@ -2020,20 +2021,25 @@ def _check_quality_qty(record, cfg, data, exclude_id=None, tenant=''):
     return None
 
 
-def _plan_lot_duplicate_error(user, lot_no, exclude_id=None, batch_lots=None, tenant=''):
+def _plan_lot_duplicate_error(user, lot_no, exclude_id=None, batch_lots=None,
+                              tenant='', allow_multi=True):
     """计划登录唯一性校验：同一 LOT 默认只允许登录一次。
 
-    具备「同LOT多次计划登录」权限时直接放行；batch_lots 为 Excel 导入
-    同批次已出现的 LOT 集合（commit 前查询看不到未提交行，需单独去重）。
-    tenant 非空时仅在同一业体内判重：不同业体可各自登录同一 LOT。
+    具备「同LOT多次计划登录」权限时手工新增/编辑可直接放行；Excel 导入传
+    allow_multi=False 强制判重，避免重复上传造成计划数据膨胀。batch_lots 为
+    Excel 导入同批次已出现的 (LOT, 业体) 集合（commit 前查询看不到未提交行，
+    需单独去重）。tenant 非空时仅在同一业体内判重：不同业体可各自登录同一 LOT。
     返回错误文案，允许登录返回 None。
     """
     lot_no = (lot_no or '').strip()
-    if not lot_no or _has_perm(user, PERM_PLAN_MULTI):
+    if not lot_no:
         return None
-    if batch_lots is not None and lot_no in batch_lots:
+    if allow_multi and _has_perm(user, PERM_PLAN_MULTI):
+        return None
+    batch_key = (lot_no, (tenant or '').strip())
+    if batch_lots is not None and batch_key in batch_lots:
         return (f'该 LOT「{lot_no}」在本批次中重复登录，'
-                '如需多次登录请开启「同LOT多次计划登录」权限')
+                'Excel 导入不支持同一 LOT 重复登录')
     from app_factory import db
     from models.plan_login import PlanLogin
     with db.session.no_autoflush:
