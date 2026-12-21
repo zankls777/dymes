@@ -177,7 +177,8 @@
                         </div>
                         <div class="col-6">
                             <label class="form-label">车种</label>
-                            <input type="text" class="form-control" id="f-vehicle" maxlength="100">
+                            <input type="text" class="form-control" id="f-vehicle" readonly
+                                   placeholder="按品番自动带出" tabindex="-1">
                         </div>
                         <div class="col-6">
                             <label class="form-label">检查数量 <span class="text-danger">*</span></label>
@@ -395,7 +396,8 @@
             document.getElementById('f-id').value = g ? g.id : '';
             document.getElementById('f-lot').value = g ? g.lot_no : '';
             document.getElementById('f-pno').value = g ? g.pno : '';
-            document.getElementById('f-vehicle').value = g ? g.vehicle_type : '';
+            // 车种与品番绑定：只读展示计划登录的车种
+            document.getElementById('f-vehicle').value = g ? (g.vehicle_type || '') : '';
             document.getElementById('f-qty').value = g ? g.check_qty : 0;
             document.getElementById('f-checker').value = g ? g.checker : '';
             // 作业者：编辑时回填原值，新增时清空待 LOT 反查带出候选
@@ -462,6 +464,7 @@
                     lotPackedQty = parseInt(d.packed_qty, 10) || 0;
                     if (opts.silent) return {found: true, data: d};
                     document.getElementById('f-pno').value = d.pno || '';
+                    // 车种与品番绑定：按计划登录带出，只读展示
                     document.getElementById('f-vehicle').value = d.vehicle_type || '';
                     hint.style.display = 'block';
                     hint.className = 'alert alert-info py-2 px-3 mb-2 small';
@@ -593,6 +596,16 @@
             if (e.key === 'Enter') { e.preventDefault(); lookupLot(); }
         });
         document.getElementById('f-lot').addEventListener('change', lookupLot);
+        // 手工修改品番时按新品番重新带出车种（与品番绑定，只读）
+        document.getElementById('f-pno').addEventListener('change', e => {
+            const pno = e.target.value.trim();
+            const vehEl = document.getElementById('f-vehicle');
+            if (!pno) { vehEl.value = ''; return; }
+            fetch('/mes/api/pno/vehicle?pno=' + encodeURIComponent(pno))
+                .then(r => r.json())
+                .then(res => { if (res.success) vehEl.value = res.vehicle_type || ''; })
+                .catch(() => {});
+        });
         // 作业者变化时重新反查：同一 LOT 多业体作业，切换作业人需按新业体刷新数量上限与价格
         document.getElementById('f-operator').addEventListener('change', () => {
             if (document.getElementById('f-lot').value.trim()) lookupLot();

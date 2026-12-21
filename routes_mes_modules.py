@@ -76,6 +76,15 @@ PAGES = {
         'int_fields': ['plan_qty'],
         'float_fields': [],
         'str_fields': ['lot_no', 'pno', 'vehicle_type', 'customer', 'status', 'remark'],
+        # 导出列顺序与前端列表一致（去掉「操作」列）：
+        # 计划日期/车种/LOT NO/品番/计划数量/生产数量/包装数量/剩余数量/业体/状态/操作人/更新时间
+        'export_headers': [
+            ('plan_date', '计划日期'), ('vehicle_type', '车种'), ('lot_no', 'LOT NO'),
+            ('pno', '品番'), ('plan_qty', '计划数量'),
+            ('prod_qty', '生产数量'), ('pack_qty', '包装数量'), ('remain_qty', '剩余数量'),
+            ('customer', '业体'), ('status_label', '状态'),
+            ('created_by_name', '操作人'), ('updated_at', '更新时间'),
+        ],
         # Excel 导入：中文表头 -> 字段，以及必填字段（中文名用于报错提示）
         # 保留旧别名「客户」兼容历史 Excel，但模板表头优先导出「业体」（映射首个出现的键）
         'upload_map': {
@@ -108,11 +117,12 @@ PAGES = {
             ('created_by_name', '操作人'), ('created_at', '创建时间'),
             ('updated_at', '更新时间'),
         ],
-        # Excel 导入：必填 品番 / LOT / 入库数量 / 作业者；单价由系统按品番自动计算，不收用户填写
+        # Excel 导入：必填 品番 / LOT / 入库数量 / 作业者；
+        # 单价由系统按品番自动计算，车种按品番绑定计划登录，均不收用户填写
         'upload_map': {
             '品番': 'pno', 'LOT': 'lot_no', 'LOT NO': 'lot_no', 'LOTNO': 'lot_no',
             '入库数量': 'inbound_qty', '数量': 'inbound_qty',
-            '入库日期': 'inbound_date', '车种': 'vehicle_type',
+            '入库日期': 'inbound_date',
             '作业者': 'operator', '备注': 'remark',
         },
         'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'inbound_qty': '入库数量', 'operator': '作业者'},
@@ -131,13 +141,12 @@ PAGES = {
         'int_fields': ['check_qty'],
         'float_fields': [],
         'str_fields': ['lot_no', 'pno', 'vehicle_type', 'checker', 'operator', 'remark'],
-        # Excel 导入：必填 品番 / LOT / 检查数量
+        # Excel 导入：必填 品番 / LOT / 检查数量；车种按品番绑定计划登录，不收用户填写
         'upload_map': {
             '品番': 'pno', 'LOT': 'lot_no', 'LOT NO': 'lot_no', 'LOTNO': 'lot_no',
             '检查数量': 'check_qty', '包装数量': 'check_qty',
             # 包装日期为唯一日期列；兼容历史模板的「检查日期」「包装时间」两列
             '包装日期': 'check_at', '检查日期': 'check_at', '包装时间': 'check_at',
-            '车种': 'vehicle_type',
             '检查员': 'checker', '作业者': 'operator', '备注': 'remark',
         },
         'upload_required': {'pno': '品番', 'lot_no': 'LOT', 'check_qty': '检查数量'},
@@ -163,10 +172,11 @@ PAGES = {
         'int_fields': [],
         'float_fields': ['unit_price'],
         'str_fields': ['pno', 'vehicle_type', 'currency', 'customer', 'remark'],
-        # Excel 导入：必填 品番 / 单价 / 业体（生效日期默认今天、币种默认 CNY）
+        # Excel 导入：必填 品番 / 单价 / 业体（生效日期默认今天、币种默认 CNY）；
+        # 车种按品番绑定计划登录，不收用户填写
         'upload_map': {
             '品番': 'pno', '单价': 'unit_price', '币种': 'currency',
-            '生效日期': 'effective_date', '车种': 'vehicle_type',
+            '生效日期': 'effective_date',
             '业体': 'customer', '客户': 'customer', '备注': 'remark',
         },
         'upload_required': {'pno': '品番', 'unit_price': '单价', 'customer': '业体'},
@@ -752,6 +762,42 @@ def _make_list_view(key):
     return view
 
 
+def _vehicle_by_pno(pno, tenant=None, allowed=None):
+    """按品番取计划登录已录入的车种（车种与品番绑定）。"""
+    from app_factory import db
+    from models.plan_login import PlanLogin
+    pno = (pno or '').strip()
+    if not pno:
+        return ''
+    q = db.session.query(PlanLogin.vehicle_type).filter(
+        PlanLogin.pno == pno,
+        PlanLogin.vehicle_type.isnot(None), PlanLogin.vehicle_type != '')
+    if tenant:
+        q = q.filter(PlanLogin.customer == tenant)
+    if allowed:
+        q = q.filter(PlanLogin.customer.in_(allowed))
+    row = q.order_by(PlanLogin.id.desc()).first()
+    return (row[0] or '').strip() if row else ''
+
+
+def _bind_vehicle_by_pno(record, cfg, tenant=None):
+    """生产入库/品质检查/单价登陆：车种按品番绑定计划登录的车种。
+
+    计划登录中存在该品番的车种时以计划登录为准（前端只读展示，服务端兜底覆盖）；
+    查不到时保留传入/原值，避免历史数据被清空。
+    """
+    if cfg.get('route') not in ('/production', '/quality', '/price'):
+        return
+    pno = (getattr(record, 'pno', '') or '').strip()
+    if not pno:
+        return
+    if cfg is PAGES.get('price'):
+        tenant = tenant or (getattr(record, 'customer', '') or '')
+    vehicle = _vehicle_by_pno(pno, tenant)
+    if vehicle:
+        record.vehicle_type = vehicle
+
+
 def _apply_payload(record, cfg, data):
     """把请求数据写入模型实例（用于新增/编辑）。"""
     for f in cfg['str_fields']:
@@ -928,6 +974,8 @@ def _make_create_view(key):
         _apply_payload(record, cfg, data)
         # 写入业体归属（计划登录写 customer 列，生产/品质写 tenant 列）
         _assign_tenant(record, cfg, tenant)
+        # 车种与品番绑定：按品番取计划登录的车种覆盖前端传值
+        _bind_vehicle_by_pno(record, cfg, tenant)
         # 生产入库：单价由服务端按 品番+业体生效单价 × 倍数 重算，忽略前端提交值
         _apply_prod_unit_price(record, cfg, data, tenant)
         record.created_by = user.id
@@ -1023,6 +1071,8 @@ def _make_update_view(key, partial=False):
         # 生产入库：单价由服务端重算，禁止前端修改
         _apply_prod_unit_price(record, cfg, data, tenant)
         _assign_tenant(record, cfg, tenant)
+        # 车种与品番绑定：按品番取计划登录的车种覆盖前端传值
+        _bind_vehicle_by_pno(record, cfg, tenant)
         # 品质检查编辑 / 计划数量变更：按包装进度重新联动计划状态
         if key in ('quality', 'plan'):
             _sync_plan_status(record.lot_no, tenant)
@@ -1312,13 +1362,19 @@ def _make_export_view(key):
         headers = cfg.get('export_headers') or _default_headers(cfg)
         # 生产入库：无「查看单价」权限时导出同样脱敏
         mask_price = key == 'production' and not _has_perm(user, PERM_PRODUCTION_UNMASK)
+        # 计划登录：与列表页一致，补充生产/包装/剩余数量进度
+        items = [r.to_dict(names) for r in records]
+        if key == 'plan':
+            _attach_plan_progress(records, items)
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow([label for _k, label in headers])
-        for r in records:
-            d = r.to_dict(names)
+        for d in items:
             if mask_price:
                 d['unit_price'] = '***'  # 无权限导出：单价列打码
+            if key == 'plan':
+                # 状态与列表页徽章文案保持一致
+                d['status_label'] = '已完成' if (d.get('status') or '') == 'done' else '未完成'
             writer.writerow(['' if d.get(k) is None else d.get(k) for k, _label in headers])
 
         content = '\ufeff' + buf.getvalue()  # UTF-8 BOM 保证 Excel 正确识别中文
@@ -1431,7 +1487,6 @@ def _make_template_view(key):
             # customer 字段在各页面统一承载业体（历史列名保留兼容）
             'currency': 'CNY',
             'customer': '示例业体',
-            'vehicle_type': '示例车种',
             'operator': '示例作业者', 'checker': '示例检查员',
             'remark': '示例行，请删除',
             'plan_date': datetime.now().strftime('%Y-%m-%d'),
@@ -1486,7 +1541,7 @@ _TEMPLATE_NOTES = {
     'unit_price': '单价，数字；生产入库单价由系统自动计算，无需填写',
     'currency': '币种，如 CNY / JPY / USD，缺省 CNY',
     'customer': '业体名称，需与业体主数据一致；单价登陆必填，不同业体可有不同单价',
-    'vehicle_type': '车种',
+    # 车种已改为按品番绑定计划登录，生产/品质/单价导入模板不再提供该列
     'operator': '作业者姓名',
     'checker': '检查员姓名',
     'remark': '备注',
@@ -1675,6 +1730,8 @@ def _import_rows(user, cfg, rows, field_to_header, required, allow_blank_price=F
             _apply_payload(record, cfg, data)
             # 业体归属：写入隔离字段（计划登录为 customer，生产/品质为 tenant）
             _assign_tenant(record, cfg, tenant)
+            # 车种与品番绑定：导入同样以计划登录车种为准
+            _bind_vehicle_by_pno(record, cfg, tenant)
             _fill_upload_defaults(key=cfg['route'], record=record, data=data)
             record.created_by = user.id
             record.created_by_name = getattr(user, 'username', None) or getattr(user, 'full_name', None)
@@ -2578,6 +2635,32 @@ def production_operators():
 # --------------------------------------------------------------------------
 # 业体主数据接口：下拉列表（复用 Customer 表作为业体主数据）
 # --------------------------------------------------------------------------
+def pno_vehicle():
+    """GET /mes/api/pno/vehicle?pno=xxx 按品番取计划登录已录入的车种。
+
+    生产入库 / 品质检查 / 单价登陆的车种与品番绑定：前端输入品番后只读带出，
+    数据来源为 plan_login.vehicle_type，并按当前账号授权业体隔离。
+    """
+    user, err = _require_perm_any([
+        'can_mes_plan', 'can_mes_production', 'can_mes_quality', 'can_mes_price'])
+    if err:
+        return err
+
+    pno = (request.args.get('pno') or '').strip()
+    if not pno:
+        return jsonify({'success': True, 'vehicle_type': ''})
+    customer = (request.args.get('customer') or request.args.get('tenant') or '').strip()
+    allowed = None
+    if not getattr(user, 'is_admin', False):
+        allowed = _tenant_list(user)
+        if not allowed:
+            return jsonify({'success': True, 'vehicle_type': ''})
+        if customer and customer not in allowed:
+            customer = ''
+    vehicle = _vehicle_by_pno(pno, customer, allowed)
+    return jsonify({'success': True, 'vehicle_type': vehicle})
+
+
 def customer_list():
     """GET /mes/api/customers 供计划登录/单价登陆业体下拉使用。"""
     user, err = _require_perm_any(['can_mes_plan', 'can_mes_price'])
@@ -2892,6 +2975,9 @@ mes_mod_bp.add_url_rule(
 mes_mod_bp.add_url_rule(
     '/api/customers', endpoint='customer_list',
     view_func=customer_list, methods=['GET'])
+mes_mod_bp.add_url_rule(
+    '/api/pno/vehicle', endpoint='pno_vehicle',
+    view_func=pno_vehicle, methods=['GET'])
 mes_mod_bp.add_url_rule(
     '/api/customers/admin', endpoint='customer_admin_list',
     view_func=customer_admin_list, methods=['GET'])

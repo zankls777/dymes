@@ -208,7 +208,8 @@
                         </div>
                         <div class="col-6">
                             <label class="form-label">车种</label>
-                            <input type="text" class="form-control" id="f-vehicle" maxlength="100">
+                            <input type="text" class="form-control" id="f-vehicle" readonly
+                                   placeholder="按品番自动带出" tabindex="-1">
                         </div>
                         <div class="col-6">
                             <label class="form-label">入库数量</label>
@@ -496,7 +497,8 @@
             document.getElementById('f-date').value = g ? g.inbound_date : today();
             document.getElementById('f-lot').value = g ? g.lot_no : '';
             document.getElementById('f-pno').value = g ? g.pno : '';
-            document.getElementById('f-vehicle').value = g ? g.vehicle_type : '';
+            // 车种与品番绑定：只读展示计划登录的车种
+            document.getElementById('f-vehicle').value = g ? (g.vehicle_type || '') : '';
             document.getElementById('f-qty').value = g ? g.inbound_qty : 0;
             // 作业者：编辑时用记录值；新增时仅当当前账号在作业者候选内才默认预填，否则留空让用户选择
             if (g) {
@@ -570,6 +572,7 @@
                     // 按该 LOT 的计划业体重建作业者下拉，过滤掉非本业体作业者
                     renderOperatorOptions(data.tenant_operators || [], opts.keepOperator ? operatorEl.value : '');
                     document.getElementById('f-pno').value = data.pno || '';
+                    // 车种与品番绑定：按计划登录带出，只读展示
                     document.getElementById('f-vehicle').value = data.vehicle_type || '';
                     if ((parseInt(document.getElementById('f-qty').value, 10) || 0) === 0) {
                         document.getElementById('f-qty').value = data.qty || 0;
@@ -717,6 +720,16 @@
             if (e.key === 'Enter') { e.preventDefault(); lookupLot(); }
         });
         document.getElementById('f-lot').addEventListener('change', lookupLot);
+        // 手工修改品番时按新品类重新带出车种（与品番绑定，只读）
+        document.getElementById('f-pno').addEventListener('change', e => {
+            const pno = e.target.value.trim();
+            const vehEl = document.getElementById('f-vehicle');
+            if (!pno) { vehEl.value = ''; return; }
+            fetch('/mes/api/pno/vehicle?pno=' + encodeURIComponent(pno))
+                .then(r => r.json())
+                .then(res => { if (res.success) vehEl.value = res.vehicle_type || ''; })
+                .catch(() => {});
+        });
         // 单价或倍数变化时实时刷新调整后单价
         document.getElementById('f-unit-price').addEventListener('input', refreshFinalPrice);
         document.getElementById('f-multiplier').addEventListener('input', refreshFinalPrice);

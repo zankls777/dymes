@@ -297,7 +297,8 @@
                         </div>
                         <div class="col-6">
                             <label class="form-label">车种</label>
-                            <input type="text" class="form-control" id="f-vehicle" maxlength="100">
+                            <input type="text" class="form-control" id="f-vehicle" readonly
+                                   placeholder="按品番自动带出" tabindex="-1">
                         </div>
                         <div class="col-6">
                             <label class="form-label">单价</label>
@@ -475,18 +476,42 @@
                 .catch(() => { cache.customers = []; fillCustomerSelect(selected); });
         }
 
+        // 车种与品番绑定：按品番（+业体）取计划登录已录入的车种，只读展示
+        function loadVehicleForPno(fallback, customer) {
+            const pno = document.getElementById('f-pno').value.trim();
+            const cust = (customer !== undefined
+                ? customer : document.getElementById('f-customer').value).trim();
+            const vehEl = document.getElementById('f-vehicle');
+            if (!pno) { vehEl.value = fallback || ''; return; }
+            const qs = new URLSearchParams({pno: pno});
+            if (cust) qs.set('customer', cust);
+            fetch('/mes/api/pno/vehicle?' + qs.toString())
+                .then(r => r.json())
+                .then(res => {
+                    vehEl.value = res.success && res.vehicle_type
+                        ? res.vehicle_type : (fallback || '');
+                })
+                .catch(() => { vehEl.value = fallback || ''; });
+        }
+
         function openModal(g) {
             document.getElementById('modal-title').textContent = g ? '编辑' : '新增';
             document.getElementById('f-id').value = g ? g.id : '';
             document.getElementById('f-date').value = g ? g.effective_date : '';
             document.getElementById('f-pno').value = g ? g.pno : '';
-            document.getElementById('f-vehicle').value = g ? g.vehicle_type : '';
+            document.getElementById('f-vehicle').value = g ? (g.vehicle_type || '') : '';
             document.getElementById('f-price').value = g ? g.unit_price : 0;
             document.getElementById('f-currency').value = g ? (g.currency || 'CNY') : 'CNY';
             document.getElementById('f-remark').value = g ? g.remark : '';
             loadCustomerOptions(g ? g.customer : '');
             modal.show();
+            // 编辑历史记录：按品番+业体重查计划登录车种，查不到时保留原值
+            if (g) loadVehicleForPno(g.vehicle_type || '', g.customer || '');
         }
+
+        // 品番/业体变化时重新带出车种（与品番绑定，只读）
+        document.getElementById('f-pno').addEventListener('change', () => loadVehicleForPno(''));
+        document.getElementById('f-customer').addEventListener('change', () => loadVehicleForPno(''));
 
         // Excel 上传：按中文表头识别（品番/单价 必填；生效日期缺省今天、币种缺省 CNY）
         function uploadExcel(file) {

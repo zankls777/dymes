@@ -52,9 +52,9 @@
                                 <input type="date" class="form-control" id="date-to">
                             </div>
                             <div class="col-md-2">
-                                <label class="form-label small mb-1">品番 / LOT</label>
+                                <label class="form-label small mb-1">品番 / 车种 / LOT</label>
                                 <input type="text" class="form-control" id="filter-keyword"
-                                       placeholder="品番 / LOT 模糊匹配">
+                                       placeholder="品番 / 车种 / LOT 模糊匹配">
                             </div>
                             <div class="col-md-2">
                                 <label class="form-label small mb-1">作业者</label>
@@ -83,6 +83,7 @@
                                 <thead class="table-light">
                                     <tr>
                                         <th>业体</th>
+                                        <th>车种</th>
                                         <th>品番</th>
                                         <th>LOT</th>
                                         <th class="text-end">LOT数量</th>
@@ -99,7 +100,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="settle-tbody">
-                                    <tr><td colspan="14" class="text-center text-muted py-4">加载中…</td></tr>
+                                    <tr><td colspan="15" class="text-center text-muted py-4">加载中…</td></tr>
                                 </tbody>
                                 <tfoot class="table-light" id="settle-tfoot"></tfoot>
                             </table>
@@ -214,18 +215,19 @@
                     document.getElementById('page-info').textContent = `共 ${res.total || 0} 条`;
                 })
                 .catch(() => {
-                    tbody.innerHTML = '<tr><td colspan="14" class="text-center text-danger py-4">加载失败</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="15" class="text-center text-danger py-4">加载失败</td></tr>';
                 });
         }
 
         function renderRows(items) {
             if (!items.length) {
-                tbody.innerHTML = '<tr><td colspan="14" class="text-center text-muted py-4">暂无数据</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="15" class="text-center text-muted py-4">暂无数据</td></tr>';
                 tfoot.innerHTML = '';
                 return;
             }
             tbody.innerHTML = items.map(r => `<tr>
                 <td>${r.tenant ? esc(r.tenant) : '<span class="text-muted">-</span>'}</td>
+                <td>${r.vehicle_type ? esc(r.vehicle_type) : '<span class="text-muted">-</span>'}</td>
                 <td>${esc(r.pno)}</td>
                 <td>${esc(r.lot_no)}</td>
                 <td class="text-end">${fmtNum(r.lot_qty)}</td>
@@ -250,7 +252,7 @@
                 return acc;
             }, {lot: 0, plan: 0, work: 0, pack: 0});
             tfoot.innerHTML = `<tr>
-                <td colspan="3" class="text-end fw-bold">合计</td>
+                <td colspan="4" class="text-end fw-bold">合计</td>
                 <td class="text-end fw-bold">${fmtNum(sum.lot)}</td>
                 <td class="text-end fw-bold">${fmtNum(sum.plan)}</td>
                 <td></td>

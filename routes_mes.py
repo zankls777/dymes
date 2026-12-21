@@ -349,6 +349,12 @@ def _build_settlement(date_from, date_to, operator=None,
     for pno, lot, cust in plan_tenant_rows:
         key = ((pno or '').strip(), (lot or '').strip())
         plan_tenant_map.setdefault(key, (cust or '').strip())
+    # 车种复用计划登录已录入的车种（车种与品番绑定，按 品番+LOT 取首个非空值）
+    plan_vehicle_rows = db.session.query(PlanLogin.pno, PlanLogin.lot_no, PlanLogin.vehicle_type).all()
+    plan_vehicle_map = {}
+    for pno, lot, veh in plan_vehicle_rows:
+        key = ((pno or '').strip(), (lot or '').strip())
+        plan_vehicle_map.setdefault(key, (veh or '').strip())
     # 作业人级业体：同一 LOT 可被多个业体同时作业，生产/品质记录按其 tenant 列归属。
     # 结算时按 (品番, LOT, 作业者) 精确定位业体，避免全部串到该 LOT 的首个计划业体。
     op_tenant_map = {}
@@ -419,6 +425,7 @@ def _build_settlement(date_from, date_to, operator=None,
         plan_qty = int(plan_map_all.get((pno, lot), 0))
         return {
             'pno': pno, 'lot_no': lot, 'operator': op,
+            'vehicle_type': plan_vehicle_map.get((pno, lot), ''),
             'tenant': row_tenant,
             'lot_qty': plan_qty, 'plan_qty': plan_qty,
             'work_qty': 0, 'pack_qty': 0, 'pack_date': '',
@@ -581,11 +588,12 @@ def settlement_list():
                              pack_from=pack_from, pack_to=pack_to,
                              tenant=tenant, allowed_tenants=allowed_tenants)
 
-    # 关键字筛选：品番 / LOT 模糊匹配
+    # 关键字筛选：品番 / LOT / 车种 模糊匹配
     if keyword:
         kw = keyword.lower()
         rows = [r for r in rows
-                if kw in r['pno'].lower() or kw in r['lot_no'].lower()]
+                if kw in r['pno'].lower() or kw in r['lot_no'].lower()
+                or kw in r.get('vehicle_type', '').lower()]
 
     summary = _currency_summary(rows)
     # 无「查看单价/金额」权限时，服务端直接脱敏
@@ -636,9 +644,9 @@ def settlement_options():
     })
 
 
-# 结算清单导出的中文表头（与页面 14 列一致：业体 + 原 13 列）
+# 结算清单导出的中文表头（与页面 15 列一致：业体/车种 + 原 13 列）
 _EXPORT_HEADERS = [
-    ('tenant', '业体'), ('pno', '品番'), ('lot_no', 'LOT'),
+    ('tenant', '业体'), ('vehicle_type', '车种'), ('pno', '品番'), ('lot_no', 'LOT'),
     ('lot_qty', 'LOT数量'), ('plan_qty', '计划数量'),
     ('operator', '作业者'), ('work_qty', '生产数量'), ('pack_qty', '包装数量'),
     ('pack_date', '包装日期'),
@@ -676,7 +684,8 @@ def settlement_export():
     if keyword:
         kw = keyword.lower()
         rows = [r for r in rows
-                if kw in r['pno'].lower() or kw in r['lot_no'].lower()]
+                if kw in r['pno'].lower() or kw in r['lot_no'].lower()
+                or kw in r.get('vehicle_type', '').lower()]
 
     # 先按原始数据汇总，再与明细一起脱敏，避免脱敏后币种丢失导致汇总错乱
     summary = _currency_summary(rows)
@@ -709,7 +718,7 @@ def settlement_export():
             ws.append([b['tenant'], b['currency'], b['pack_qty'], b['amount']])
 
     # 列宽与首行冻结，便于查阅
-    widths = [10, 16, 20, 12, 12, 12, 12, 12, 20, 12, 12, 12, 14, 20]
+    widths = [10, 12, 16, 20, 12, 12, 12, 12, 12, 20, 12, 12, 12, 14, 20]
     for i, width in enumerate(widths, start=1):
         ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = width
     ws.freeze_panes = 'A2'
