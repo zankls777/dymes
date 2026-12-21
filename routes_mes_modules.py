@@ -86,6 +86,8 @@ PAGES = {
         'int_fields': ['plan_qty'],
         'float_fields': [],
         'str_fields': ['lot_no', 'pno', 'vehicle_type', 'customer', 'status', 'remark'],
+        # 列表/导出独立筛选：状态（全部/未完成/已完成），复用通用精确筛选机制
+        'filter_fields': {'status': 'status'},
         # 导出列顺序与前端列表一致（去掉「操作」列）：
         # 计划日期/车种/LOT NO/品番/计划数量/生产数量/包装数量/剩余数量/业体/状态/操作人/更新时间
         'export_headers': [
@@ -656,8 +658,12 @@ def _apply_filters(query, Model, cfg, user=None):
     # 独立精确筛选（如生产入库按「作业人」「品番」下拉过滤）
     for arg_name, field in (cfg.get('filter_fields') or {}).items():
         val = (request.args.get(arg_name) or '').strip()
-        if val:
-            query = query.filter(getattr(Model, field) == val)
+        # 空值 / all 表示不过滤；状态仅认 pending/done，其他值忽略，避免误筛
+        if not val or val == 'all':
+            continue
+        if field == 'status' and val not in ('pending', 'done'):
+            continue
+        query = query.filter(getattr(Model, field) == val)
     if cfg['date_field']:
         date_col = getattr(Model, cfg['date_field'])
         # 先按 AND 组合日期区间，避免起止条件被后面的 OR 拆散

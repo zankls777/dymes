@@ -125,6 +125,13 @@
                         <input type="date" class="form-control" id="filter-date-to" title="结束日期">
                     </div>
                     <div class="col-auto">
+                        <select class="form-select" id="filter-status" title="状态筛选">
+                            <option value="all">全部状态</option>
+                            <option value="pending">未完成</option>
+                            <option value="done">已完成</option>
+                        </select>
+                    </div>
+                    <div class="col-auto">
                         <button class="btn btn-outline-primary" id="btn-search">
                             <i class="fa fa-search mr-1"></i> 查询
                         </button>
@@ -322,9 +329,12 @@
             const kw = document.getElementById('filter-keyword').value.trim();
             const df = document.getElementById('filter-date-from').value;
             const dt = document.getElementById('filter-date-to').value;
+            const statusSel = document.getElementById('filter-status');
+            const status = statusSel ? statusSel.value : 'all';
             if (kw) qs.set('keyword', kw);
             if (df) qs.set('date_from', df);
             if (dt) qs.set('date_to', dt);
+            if (status && status !== 'all') qs.set('status', status);
             if (extra) Object.keys(extra).forEach(k => qs.set(k, extra[k]));
             return qs;
         }
@@ -779,6 +789,8 @@
             document.getElementById('filter-keyword').value = '';
             document.getElementById('filter-date-from').value = '';
             document.getElementById('filter-date-to').value = '';
+            const statusSel = document.getElementById('filter-status');
+            if (statusSel) statusSel.value = 'all';
             load(1);
         });
         document.getElementById('filter-keyword').addEventListener('keydown', e => { if (e.key === 'Enter') load(1); });
