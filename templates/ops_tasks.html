@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
+    <title>{{ page_title or '白名单运维任务' }} - 大焱资料管理系统</title>
+    <link href="../static/css/bootstrap.min.css" rel="stylesheet">
+    <link href="../static/css/font-awesome.min.css" rel="stylesheet">
+    {% include '_styles.html' %}
+    <style>
+        .card { margin-bottom: 20px; }
+        .task-desc { color: #6c757d; font-size: 0.88rem; }
+        .output-box {
+            background-color: #1e1e1e; color: #d4d4d4; padding: 12px;
+            border-radius: 4px; font-family: Consolas, Monaco, monospace;
+            font-size: 0.82rem; white-space: pre-wrap; word-break: break-all;
+            max-height: 420px; overflow: auto; min-height: 48px;
+        }
+        .loading { opacity: 0.65; pointer-events: none; }
+    </style>
+</head>
+<body>
+    {% include '_navbar.html' %}
+    <div class="container-fluid mt-4">
+        <div class="d-flex justify-content-between flex-wrap align-items-center pt-3 pb-2 mb-3 border-bottom">
+            <h1 class="h3 mb-0"><i class="fa fa-cogs text-primary me-2"></i>{{ page_title or '白名单运维任务' }}</h1>
+            <span class="text-muted small">仅可执行预登记的安全脚本，不支持任意命令</span>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
+                        {{ message }}
+                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                    </div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
+
+        <div class="alert alert-warning">
+            <i class="fa fa-exclamation-triangle me-1"></i>
+            安全提示：执行前请先<b>备份数据库</b>，并点击「预演」核对将处理的数据；危险任务需二次确认，执行记录会写入操作日志。
+        </div>
+
+        <div class="card">
+            <div class="card-header"><i class="fa fa-list me-1"></i> 可用任务</div>
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle">
+                        <thead class="table-light">
+                            <tr>
+                                <th>任务</th>
+                                <th>说明</th>
+                                <th class="text-end" style="width:180px;">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        {% for task_id, task in tasks.items() %}
+                            <tr>
+                                <td>
+                                    <b>{{ task.name }}</b>
+                                    {% if task.get('danger') %}<span class="badge bg-danger ms-1">危险</span>{% endif %}
+                                </td>
+                                <td class="task-desc">{{ task.description }}</td>
+                                <td class="text-end">
+                                    <button class="btn btn-sm btn-outline-primary btn-preview" data-task="{{ task_id }}">
+                                        <i class="fa fa-eye me-1"></i>预演
+                                    </button>
+                                    <button class="btn btn-sm btn-danger btn-run" data-task="{{ task_id }}"
+                                            data-name="{{ task.name }}">
+                                        <i class="fa fa-play me-1"></i>执行
+                                    </button>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="card" id="result-card" style="display:none;">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="fa fa-terminal me-1"></i> 执行结果</span>
+                <span id="result-status" class="badge bg-secondary">—</span>
+            </div>
+            <div class="card-body">
+                <div id="result-error" class="alert alert-danger" style="display:none;"></div>
+                <pre class="output-box mb-0" id="result-output"></pre>
+            </div>
+        </div>
+    </div>
+
+    <script>
+    (function () {
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+
+        function post(url, payload) {
+            return fetch(url, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken},
+                body: JSON.stringify(payload || {})
+            }).then(r => r.json());
+        }
+
+        function showResult(data) {
+            const card = document.getElementById('result-card');
+            const status = document.getElementById('result-status');
+            const errBox = document.getElementById('result-error');
+            const output = document.getElementById('result-output');
+            card.style.display = '';
+            if (data.success) {
+                status.className = 'badge bg-success';
+                status.textContent = '成功';
+                errBox.style.display = 'none';
+            } else {
+                status.className = 'badge bg-danger';
+                status.textContent = '失败';
+                if (data.error) {
+                    errBox.textContent = data.error;
+                    errBox.style.display = '';
+                } else {
+                    errBox.style.display = 'none';
+                }
+            }
+            output.textContent = data.output || '（无输出）';
+            card.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+        }
+
+        function busy(btn, on, text) {
+            if (on) {
+                btn._html = btn.innerHTML;
+                btn.innerHTML = '<i class="fa fa-spinner fa-spin me-1"></i>' + text;
+                btn.classList.add('loading');
+            } else {
+                if (btn._html) btn.innerHTML = btn._html;
+                btn.classList.remove('loading');
+            }
+        }
+
+        document.querySelectorAll('.btn-preview').forEach(btn => {
+            btn.addEventListener('click', function () {
+                busy(this, true, '预演中');
+                post('/ops/api/preview', {task_id: this.dataset.task})
+                    .then(showResult)
+                    .catch(e => showResult({success: false, error: String(e)}))
+                    .finally(() => busy(this, false));
+            });
+        });
+
+        document.querySelectorAll('.btn-run').forEach(btn => {
+            btn.addEventListener('click', function () {
+                const taskId = this.dataset.task;
+                const name = this.dataset.name;
+                if (!confirm('确定执行「' + name + '」？此操作可能修改数据库，请先确认已备份并完成预演。')) {
+                    return;
+                }
+                busy(this, true, '执行中');
+                post('/ops/api/confirm-token', {task_id: taskId})
+                    .then(r => {
+                        if (!r.success) return r;
+                        return post('/ops/api/run', {task_id: taskId, token: r.token});
+                    })
+                    .then(showResult)
+                    .catch(e => showResult({success: false, error: String(e)}))
+                    .finally(() => busy(this, false));
+            });
+        });
+    })();
+    </script>
+</body>
+</html>

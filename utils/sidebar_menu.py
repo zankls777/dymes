@@ -70,6 +70,7 @@ PAGE_DEFS = {
     'operation_logs': {'title': '操作记录', 'endpoint': 'main.operation_logs', 'tab': '操作记录', 'perm': 'can_system_management'},
     'data_management': {'title': '数据备份管理', 'endpoint': 'main.data_management', 'tab': '数据备份管理', 'perm': 'can_data_management'},
     'menu_management': {'title': '菜单管理', 'endpoint': 'main.menu_management', 'tab': '菜单管理', 'perm': 'can_menu_management'},
+    'ops_tasks': {'title': '白名单运维任务', 'endpoint': 'ops.tasks_page', 'tab': '白名单运维任务', 'perm': 'can_ops_task'},
     'shortcut_settings': {'title': '快捷键设置', 'endpoint': 'main.shortcut_settings', 'tab': '快捷键设置', 'perm': 'can_system_management'},
     'label_print': {'title': '标签打印', 'endpoint': 'main.label_print', 'tab': '标签打印', 'perm': 'can_label_print'},
     'about': {'title': '关于', 'endpoint': 'main.about', 'tab': '关于', 'perm': 'can_about'},
@@ -122,6 +123,7 @@ ENTRY_DEFS = {
     'operation_logs': {'title': '操作记录', 'icon': 'fa-history', 'page': 'operation_logs', 'flat': True},
     'data_management': {'title': '数据备份管理', 'icon': 'fa-database', 'page': 'data_management', 'flat': True},
     'menu_management': {'title': '菜单管理', 'icon': 'fa-list', 'page': 'menu_management', 'flat': True},
+    'ops_tasks': {'title': '白名单运维任务', 'icon': 'fa-cogs', 'page': 'ops_tasks', 'flat': True},
     'shortcut_settings': {'title': '快捷键设置', 'icon': 'fa-link', 'page': 'shortcut_settings', 'flat': True},
     'label_print': {'title': '标签打印', 'icon': 'fa-tags', 'page': 'label_print', 'flat': True},
     'about': {'title': '关于', 'icon': 'fa-info-circle', 'page': 'about', 'flat': True},
@@ -148,7 +150,7 @@ DEFAULT_GROUPS = [
     ]},
     {'key': 'system', 'title': '系统管理', 'entries': [
         'user_management', 'operation_logs', 'data_management',
-        'menu_management', 'shortcut_settings', 'about',
+        'menu_management', 'ops_tasks', 'shortcut_settings', 'about',
     ]},
 ]
 

@@ -261,6 +261,7 @@ def create_app():
     from routes_mes_modules import mes_mod_bp
     from routes_user_mgmt import user_mgmt_bp
     from routes_app_update import app_update_bp
+    from routes_ops import ops_bp
 
     # 注册蓝图
     app.register_blueprint(main_bp)
@@ -272,6 +273,8 @@ def create_app():
     app.register_blueprint(user_mgmt_bp)
     # App 在线更新：版本检测 + 安装包下载（匿名可访问，仅暴露版本号与 APK）
     app.register_blueprint(app_update_bp)
+    # 白名单运维任务：预登记脚本，仅管理员执行
+    app.register_blueprint(ops_bp)
 
     # 用户管理扩展接口使用 JSON + fetch 调用，豁免 CSRF（与 rbac / mes 策略一致）
     try:
@@ -298,6 +301,13 @@ def create_app():
     try:
         from app_factory import csrf as _csrf
         _csrf.exempt(mes_mod_bp)
+    except Exception:
+        pass
+
+    # 白名单运维任务接口使用 JSON + fetch 调用，豁免 CSRF（与 rbac / mes 策略一致）
+    try:
+        from app_factory import csrf as _csrf
+        _csrf.exempt(ops_bp)
     except Exception:
         pass
 

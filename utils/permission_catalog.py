@@ -164,6 +164,8 @@ PERMISSION_CATALOG = [
     _p('can_page', '系统管理菜单显示', 'system_management', 'page', 10),
     _p('can_system_management', '系统管理权限', 'system_management', 'action', 20),
     _p('can_menu_management', '菜单管理(全局侧边栏配置)', 'system_management', 'action', 30),
+    _p('can_ops_task', '白名单运维任务', 'system_management', 'page', 40,
+       '仅允许执行预登记的脚本任务，不提供任意命令执行'),
 
     # ---------- 用户与权限管理 ----------
     _p('can_user_mgmt_add_user', '添加用户', 'user_management', 'action', 10),

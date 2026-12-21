@@ -140,6 +140,7 @@ class OperationType:
     EXPORT_DEFECTIVE = 'export_defective'  # 导出不良品数据
     # 系统维护
     SYSTEM_UPDATE = 'system_update'  # 系统在线更新
+    OPS_TASK = 'ops_task'  # 白名单运维任务执行
 
 
 # 目标类型常量
