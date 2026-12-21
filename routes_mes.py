@@ -357,14 +357,19 @@ def _build_settlement(date_from, date_to, operator=None,
     # 作业人级业体：同一 LOT 可被多个业体同时作业，生产/品质记录按其 tenant 列归属。
     # 结算时按 (品番, LOT, 作业者) 精确定位业体，避免全部串到该 LOT 的首个计划业体。
     op_tenant_map = {}
+    # 同 LOT 生产作业者全集（跨结算区间）：供包装记录未选作业者时自动归并，
+    # 仅当唯一生产作业者时才回填，避免多人作业场景下误归属。
+    lot_prod_ops = {}
     for Model in (ProductionInbound, QualityCheck):
         for pno, lot, op, tn in db.session.query(
                 Model.pno, Model.lot_no, Model.operator, Model.tenant).all():
             name = (op or '').strip()
             if not name:
                 continue
-            key = ((pno or '').strip(), (lot or '').strip(), name)
-            op_tenant_map.setdefault(key, (tn or '').strip())
+            lot_key = ((pno or '').strip(), (lot or '').strip())
+            op_tenant_map.setdefault((*lot_key, name), (tn or '').strip())
+            if Model is ProductionInbound:
+                lot_prod_ops.setdefault(lot_key, set()).add(name)
 
     def _row_tenant(pno, lot, op=''):
         """定位某行业体：优先 (品番,LOT,作业者)，回退 (品番,LOT) 计划业体。"""
@@ -405,11 +410,12 @@ def _build_settlement(date_from, date_to, operator=None,
             return False
         return not operator or (op or '') == operator
 
-    # 同一 LOT 出现过的具名作业者，用于多人作业提示
+    # 同一 LOT 出现过的具名作业者，用于多人作业提示（生产取跨期全集）。
+    # 包装记录仍按结算区间统计，避免历史作业者触发当前批次的多人提示。
     lot_ops = {}
-    for pno, lot, op in prod_group:
-        if op:
-            lot_ops.setdefault((pno, lot), set()).add(op)
+    for lot_key, ops in lot_prod_ops.items():
+        if ops:
+            lot_ops[lot_key] = set(ops)
     for rec, _dt in pack_records:
         op = (rec.operator or '').strip()
         if op:
@@ -441,7 +447,12 @@ def _build_settlement(date_from, date_to, operator=None,
     for rec, pack_dt in pack_records:  # pack_dt 即包装日期（date）
         pno = (rec.pno or '').strip()
         lot = (rec.lot_no or '').strip()
-        op = (rec.operator or '').strip()
+        # 包装记录未选作业者时，自动归并到该 LOT 唯一的生产作业者。
+        # 多人作业或完全无生产记录时保持空作业者，避免误归属。
+        raw_op = (rec.operator or '').strip()
+        lot_key = (pno, lot)
+        candidates = lot_prod_ops.get(lot_key) or set()
+        op = raw_op or (next(iter(candidates)) if len(candidates) == 1 else '')
         if not _keep(pno, op, lot):
             continue
         row = _base_row(pno, lot, op)

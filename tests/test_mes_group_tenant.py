@@ -160,6 +160,27 @@ class MesGroupTenantTestCase(unittest.TestCase):
             # 生产数量按作业者汇总，每行都展示（op=10 / op2=3）
             self.assertIn(r['work_qty'], (10, 3))
 
+    def test_blank_pack_operator_merged_to_unique_production_operator(self):
+        """包装未选作业者时，自动归并到同 LOT 唯一生产作业者并合成一行。"""
+        d12 = date(2026, 12, 10)
+        db.session.add_all([
+            PlanLogin(plan_date=d12, pno='P-D', lot_no='LOT-D',
+                      plan_qty=20, customer='A'),
+            ProductionInbound(inbound_date=d12, pno='P-D', lot_no='LOT-D',
+                              inbound_qty=7, operator='op3', tenant='A'),
+            QualityCheck(check_date=d12, check_at=datetime(2026, 12, 10, 13, 0),
+                         pno='P-D', lot_no='LOT-D', check_qty=7,
+                         operator=None, tenant='A'),
+        ])
+        db.session.commit()
+        rows = self._get(self.client_admin).get_json()['items']
+        same_lot = [r for r in rows
+                    if (r['pno'], r['lot_no']) == ('P-D', 'LOT-D')]
+        self.assertEqual(len(same_lot), 1)
+        self.assertEqual(same_lot[0]['operator'], 'op3')
+        self.assertEqual(same_lot[0]['work_qty'], 7)
+        self.assertEqual(same_lot[0]['pack_qty'], 7)
+
     def test_pack_date_filter_uses_check_at(self):
         """日期筛选按包装日期(check_at)，明细含 pack_date 列。"""
         # 12-10 区间不应含包装日期为 12-11 的 P-C
