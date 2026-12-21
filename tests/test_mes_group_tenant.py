@@ -137,6 +137,29 @@ class MesGroupTenantTestCase(unittest.TestCase):
         self.assertEqual(rows[('P-A', 'LOT-A')]['plan_qty'], 100)
         self.assertEqual(rows[('P-B', 'LOT-B')]['tenant'], 'B')
 
+    def test_lot_qty_shown_on_every_row(self):
+        """同一 LOT 多行（多作业者）时，每行都显示 LOT数量/计划数量/备注/生产数量。"""
+        d12 = date(2026, 12, 10)
+        db.session.add_all([
+            ProductionInbound(inbound_date=d12, pno='P-A', lot_no='LOT-A',
+                              inbound_qty=3, operator='op2', tenant='A'),
+            QualityCheck(check_date=d12, check_at=datetime(2026, 12, 10, 12, 0),
+                         pno='P-A', lot_no='LOT-A', check_qty=3,
+                         operator='op2', tenant='A'),
+        ])
+        db.session.commit()
+        rows = self._get(self.client_admin).get_json()['items']
+        same_lot = [r for r in rows
+                    if (r['pno'], r['lot_no']) == ('P-A', 'LOT-A')]
+        self.assertGreaterEqual(len(same_lot), 2)
+        for r in same_lot:
+            self.assertEqual(r['lot_qty'], 100)
+            self.assertEqual(r['plan_qty'], 100)
+            # 多作业者提示备注每行都展示
+            self.assertIn('多人作业', r['remark'])
+            # 生产数量按作业者汇总，每行都展示（op=10 / op2=3）
+            self.assertIn(r['work_qty'], (10, 3))
+
     def test_pack_date_filter_uses_check_at(self):
         """日期筛选按包装日期(check_at)，明细含 pack_date 列。"""
         # 12-10 区间不应含包装日期为 12-11 的 P-C

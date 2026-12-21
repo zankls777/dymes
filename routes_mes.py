@@ -318,15 +318,14 @@ def _build_settlement(date_from, date_to, operator=None,
     """生成结算清单：每条品质检查(包装)记录独立成行，不跨记录/包装日期合并。
 
     列口径（与页面 13 列一致）：
-        LOT数量 / 计划数量：plan_login.plan_qty（同一 LOT 仅首行展示）
-        生产数量：production_inbound.inbound_qty 汇总
-                  （同一 品番+LOT+作业者 仅首行展示）
+        LOT数量 / 计划数量：plan_login.plan_qty（每行均展示，便于逐行核对）
+        生产数量：production_inbound.inbound_qty 汇总（每行均展示）
         包装数量 / 包装时间：该条 quality_check 记录的值，每条记录一行
         单价：品番最新生效单价（基价）
         单价倍数：按 作业者 + 包装日期 + 品番 匹配 PriceMultiplier，无匹配 1.0
         最终单价：单价 × 单价倍数
         结算：包装数量 × 最终单价（仅包装数量 > 0 时计算）
-        备注：计划登录 / 生产入库 / 品质检查三环节备注，同一 LOT 仅首行展示
+        备注：计划登录 / 生产入库 / 品质检查三环节备注（每行均展示）
 
     行来源：包装记录逐条成行；有生产无包装的作业者补待包装行；
             仅有计划的 LOT 补一行（作业者为空），保证进度可见。
@@ -493,28 +492,16 @@ def _build_settlement(date_from, date_to, operator=None,
     rows.sort(key=lambda r: (r['pno'], r['lot_no'], r['pack_date'] == '',
                              r['pack_date'] or '', r['operator']))
 
-    # 同一 LOT 仅首行展示 LOT数量/计划数量/备注；
-    # 同一 品番+LOT+作业者 仅首行展示生产数量
-    seen_lot = set()
-    seen_work = set()
+    # 所有业务字段每行均展示（LOT数量/计划数量/备注/生产数量），便于逐行核对。
+    # 按 品番+LOT 汇总备注，按 品番+LOT+作业者 汇总生产数量，再回填到每一行。
     for r in rows:
         lot_key = (r['pno'], r['lot_no'])
-        if lot_key in seen_lot:
-            r['lot_qty'] = ''
-            r['plan_qty'] = ''
-            r['remark'] = ''
-        else:
-            seen_lot.add(lot_key)
-            lot_remarks = list(remark_map.get(lot_key, []))
-            if len(lot_ops.get(lot_key) or ()) > 1 and not lot_remarks:
-                lot_remarks.append('当同一个LOT多人作业时，包装时选择作业者')
-            r['remark'] = '；'.join(lot_remarks)
+        lot_remarks = list(remark_map.get(lot_key, []))
+        if len(lot_ops.get(lot_key) or ()) > 1 and not lot_remarks:
+            lot_remarks.append('当同一个LOT多人作业时，包装时选择作业者')
+        r['remark'] = '；'.join(lot_remarks)
         work_key = (r['pno'], r['lot_no'], r['operator'])
-        if work_key in seen_work:
-            r['work_qty'] = ''
-        else:
-            seen_work.add(work_key)
-            r['work_qty'] = int((prod_group.get(work_key) or {}).get('qty', 0))
+        r['work_qty'] = int((prod_group.get(work_key) or {}).get('qty', 0))
     return rows
 
 
