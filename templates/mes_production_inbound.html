@@ -98,6 +98,11 @@
                                     <i class="fa fa-download mr-1"></i> 导出CSV
                                 </button>
                                 {% endif %}
+                                {% if can_batch_delete %}
+                                <button type="button" class="btn btn-danger" id="btn-batch-delete" disabled>
+                                    <i class="fa fa-trash mr-1"></i> 批量删除<span id="batch-count"></span>
+                                </button>
+                                {% endif %}
                             </div>
                         </div>
                     </div>
@@ -139,6 +144,7 @@
                             <table class="table table-hover table-sm align-middle">
                                 <thead class="table-light">
                                     <tr>
+                                        {% if can_batch_delete %}<th style="width:36px;"><input type="checkbox" id="check-all" title="全选本页"></th>{% endif %}
                                         <th>入库日期</th>
                                         <th>作业者</th>
                                         <th>LOT NO</th>
@@ -255,10 +261,11 @@
         const API = '{{ api_base }}';
         const CAN_EDIT = {{ 'true' if can_edit else 'false' }};
         const CAN_DELETE = {{ 'true' if can_delete else 'false' }};
+        const CAN_BATCH_DELETE = {{ 'true' if can_batch_delete else 'false' }};
         // 单价是否可见（未授权则列表与弹窗均打码）
         const CAN_UNMASK = {{ 'true' if can_unmask else 'false' }};
         const PER_PAGE = 20;
-        const COLS = 11;
+        const COLS = 11 + (CAN_BATCH_DELETE ? 1 : 0);
         let curPage = 1;
         let cache = {};
         // 当前 LOT 的可入库上限（计划登录数量）；null 表示无限制
@@ -330,6 +337,7 @@
                     if (!res.success) { alert(res.message || '加载失败'); return; }
                     renderRows(res.items);
                     renderPager(res.page, res.pages, res.total, res.items);
+                    syncBatchState();
                 })
                 .catch(() => {
                     tbody.innerHTML = '<tr><td colspan="' + COLS + '" class="text-center text-danger py-4">加载失败</td></tr>';
@@ -350,6 +358,7 @@
                 if (CAN_EDIT) ops += `<button class="btn btn-sm btn-outline-primary mr-1" data-edit="${g.id}">编辑</button>`;
                 if (CAN_DELETE) ops += `<button class="btn btn-sm btn-outline-danger" data-del="${g.id}">删除</button>`;
                 return `<tr>
+                    ${CAN_BATCH_DELETE ? `<td class="text-center"><input type="checkbox" class="row-check" value="${g.id}"></td>` : ''}
                     <td>${esc(g.inbound_date)}</td>
                     <td>${esc(g.operator) || '-'}</td>
                     <td>${esc(g.lot_no)}</td>
@@ -658,6 +667,60 @@
                 .catch(() => alert('删除失败'));
         }
 
+        // ---------------- 批量删除 ----------------
+        function selectedIds() {
+            return Array.from(document.querySelectorAll('.row-check:checked')).map(el => el.value);
+        }
+        function syncBatchState() {
+            const checkAll = document.getElementById('check-all');
+            const btn = document.getElementById('btn-batch-delete');
+            const countEl = document.getElementById('batch-count');
+            if (!CAN_BATCH_DELETE || !checkAll || !btn) return;
+            const checks = Array.from(document.querySelectorAll('.row-check'));
+            const selected = selectedIds().length;
+            checkAll.checked = checks.length > 0 && selected === checks.length;
+            checkAll.indeterminate = selected > 0 && selected < checks.length;
+            btn.disabled = selected === 0;
+            countEl.textContent = selected ? ' (' + selected + ')' : '';
+        }
+        function bindBatchEvents() {
+            if (!CAN_BATCH_DELETE) return;
+            const checkAll = document.getElementById('check-all');
+            const btn = document.getElementById('btn-batch-delete');
+            checkAll.addEventListener('change', function () {
+                document.querySelectorAll('.row-check').forEach(el => { el.checked = this.checked; });
+                syncBatchState();
+            });
+            tbody.addEventListener('change', e => {
+                if (e.target.classList.contains('row-check')) syncBatchState();
+            });
+            btn.addEventListener('click', function () {
+                const ids = selectedIds();
+                if (!ids.length) return;
+                if (!confirm('确认删除选中的 ' + ids.length + ' 条记录？已进入下一工序的记录将自动跳过。')) return;
+                this.disabled = true;
+                fetch(API + '/batch_delete', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json',
+                              'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content},
+                    body: JSON.stringify({ids: ids})
+                })
+                    .then(r => r.json())
+                    .then(res => {
+                        if (res.success) {
+                            let msg = '已删除 ' + res.deleted + ' 条';
+                            if (res.skipped && res.skipped.length) msg += '，跳过 ' + res.skipped.length + ' 条（已进入下一工序）';
+                            alert(msg);
+                            load(curPage);
+                        } else {
+                            alert(res.message || '批量删除失败');
+                            this.disabled = false;
+                        }
+                    })
+                    .catch(() => { alert('批量删除失败'); this.disabled = false; });
+            });
+        }
+
         // ---------------- Excel 批量导入 ----------------
         // 服务端按中文表头识别列（列顺序无关），必填 品番 / LOT / 入库数量；
         // 单价由服务端按品番生效单价 × 倍数重算，导入文件无需填写单价。
@@ -758,6 +821,7 @@
         }
         bindRecordActions(tbody);
         bindRecordActions(cardList);
+        bindBatchEvents();
 
         document.getElementById('pager').addEventListener('click', e => {
             e.preventDefault();

@@ -299,6 +299,7 @@ PERMISSION_CATALOG = [
     _p('can_mes_plan_download', '导出计划', 'mes_plan', 'action', 50),
     _p('can_mes_plan_multi', '同LOT多次计划登录', 'mes_plan', 'action', 60,
        '默认同一 LOT 只允许登录一次计划；开启后允许重复登录'),
+    _p('can_mes_plan_batch_delete', '批量删除计划', 'mes_plan', 'action', 70),
 
     # ---------- 生产入库 ----------
     _p('can_mes_production', '生产入库页面访问', 'mes_production', 'page', 10),
@@ -307,6 +308,7 @@ PERMISSION_CATALOG = [
     _p('can_mes_production_delete', '删除入库', 'mes_production', 'action', 40),
     _p('can_mes_production_download', '导出入库', 'mes_production', 'action', 50),
     _p('can_mes_production_unmask', '查看生产入库单价', 'mes_production', 'action', 60),
+    _p('can_mes_production_batch_delete', '批量删除入库', 'mes_production', 'action', 70),
 
     # ---------- 品质检查(包装) ----------
     _p('can_mes_quality', '品质检查页面访问', 'mes_quality', 'page', 10),
@@ -314,6 +316,7 @@ PERMISSION_CATALOG = [
     _p('can_mes_quality_edit', '编辑检查', 'mes_quality', 'action', 30),
     _p('can_mes_quality_delete', '删除检查', 'mes_quality', 'action', 40),
     _p('can_mes_quality_download', '导出检查', 'mes_quality', 'action', 50),
+    _p('can_mes_quality_batch_delete', '批量删除检查', 'mes_quality', 'action', 60),
 
     # ---------- 单价登陆 ----------
     _p('can_mes_price', '单价登陆页面访问', 'mes_price', 'page', 10),

@@ -141,6 +141,9 @@ class OperationType:
     # 系统维护
     SYSTEM_UPDATE = 'system_update'  # 系统在线更新
     OPS_TASK = 'ops_task'  # 白名单运维任务执行
+    # MES 模块
+    MES_DELETE = 'mes_delete'  # MES 单条删除
+    MES_BATCH_DELETE = 'mes_batch_delete'  # MES 批量删除
 
 
 # 目标类型常量
@@ -157,3 +160,4 @@ class TargetType:
     INVENTORY = 'inventory'  # 盘点
     STOCK = 'stock'  # 在库与出入库
     DEFECTIVE = 'defective'  # 不良品
+    MES = 'mes'  # MES 业务记录

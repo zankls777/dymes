@@ -594,25 +594,27 @@
                     <div class="optype-dropdown" id="optypeDropdown" style="display:none;"></div>
                 </div>
             </div>
-            <!-- <div class="filter-group">
-                <label>操作用户</label>
+            <!-- 操作用户：支持按操作人筛选 -->
+            <div class="filter-group">
+                <label>操作人</label>
                 <select class="form-select" id="userFilter">
                     <option value="">全部用户</option>
                 </select>
-            </div> -->
+            </div>
+            <div class="filter-group">
+                <label>目标类型</label>
+                <select class="form-select" id="targetTypeFilter">
+                    <option value="">全部目标</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>关键字</label>
+                <input type="text" class="form-control" id="keywordFilter" placeholder="描述 / 目标 / 操作人 / IP">
+            </div>
             <div class="filter-group">
                 <label>日期范围</label>
                 <input type="text" class="form-control" id="dateRange" placeholder="开始日期 至 结束日期">
             </div>
-            <!-- <div class="filter-group">
-                <label>每页条数</label>
-                <select class="form-select" id="pageSizeSelect">
-                    <option value="10">10</option>
-                    <option value="15">15</option>
-                    <option value="25" selected>25</option>
-                    <option value="50">50</option>
-                </select>
-            </div> -->
             <div class="filter-group" style="flex: 0 0 auto; min-width: auto;">
                 <button class="btn btn-primary" onclick="applyFilters()">
                     <i class="fas fa-search"></i> 筛选
@@ -704,11 +706,8 @@ document.addEventListener('DOMContentLoaded', function() {
     loadUsers();
     loadLogs();
     loadStats();
-    
-    // 绑定筛选器事件
-    document.getElementById('operationTypeFilter').addEventListener('change', applyFilters);
-    // 初始化可搜索下拉数据
-    initOperationTypeSelect();
+    // 加载筛选选项（含后端常量补齐下拉），完成后初始化自定义操作类型下拉
+    loadFilterOptions();
     
     // 确保页面加载时没有输入框自动获得焦点
     setTimeout(() => {
@@ -789,12 +788,50 @@ async function loadUsers() {
             data.users.forEach(user => {
                 const option = document.createElement('option');
                 option.value = user.id;
-                option.textContent = user.username;
+                const label = user.full_name ? `${user.username}（${user.full_name}）` : user.username;
+                option.textContent = label;
                 userSelect.appendChild(option);
             });
         }
     } catch (error) {
         console.error('加载用户列表失败:', error);
+    }
+}
+
+// 加载目标类型筛选选项（来自后端常量，自动包含新类型）
+async function loadFilterOptions() {
+    try {
+        const targetSel = document.getElementById('targetTypeFilter');
+        if (!targetSel) return;
+        const response = await fetch('/api/operation_logs/filter_options');
+        const data = await response.json();
+        if (data.success && Array.isArray(data.target_types)) {
+            data.target_types.forEach(t => {
+                const option = document.createElement('option');
+                option.value = t;
+                option.textContent = getTargetTypeName(t);
+                targetSel.appendChild(option);
+            });
+        }
+        // 用后端常量补齐操作类型下拉，避免遗漏新增类型（如 MES / 运维任务）
+        if (data.success && Array.isArray(data.operation_types)) {
+            const opSel = document.getElementById('operationTypeFilter');
+            if (opSel) {
+                const existing = new Set(Array.from(opSel.options).map(o => o.value));
+                data.operation_types.forEach(t => {
+                    if (!existing.has(t)) {
+                        const option = document.createElement('option');
+                        option.value = t;
+                        option.textContent = getOperationTypeName(t);
+                        opSel.appendChild(option);
+                    }
+                });
+                // 选项补齐后再初始化自定义下拉，使其包含全部类型
+                if (typeof initOperationTypeSelect === 'function') initOperationTypeSelect();
+            }
+        }
+    } catch (error) {
+        console.error('加载筛选选项失败:', error);
     }
 }
 
@@ -857,7 +894,8 @@ function renderLogs(logs) {
             'batch_delete_vehicle_type', 'batch_freeze_file', 'batch_thaw_file', 'freeze_old_versions',
             'upload_inbound', 'delete_inbound', 'export_inbound',
             'delete_inventory_check', 'submit_inventory_check',
-            'submit_defective', 'delete_defective', 'export_defective'].includes(log.operation_type);
+            'submit_defective', 'delete_defective', 'export_defective',
+            'mes_delete', 'mes_batch_delete', 'ops_task'].includes(log.operation_type);
         // 列表接口为了性能不再返回 file_path，这里按类型判断上传也允许查看明细（明细在弹窗内按需加载）
         const isBatchUpload = (log.operation_type === 'upload_file');
         const isBatchOp = isBatchType || isBatchUpload;
@@ -867,17 +905,17 @@ function renderLogs(logs) {
         <div class="log-item ${getLogTypeClass(log.operation_type)}">
             <div class="log-meta">
                 <span class="log-type ${getLogTypeClass(log.operation_type)}">${getOperationTypeName(log.operation_type)}</span>
-                <span class="log-time">${log.created_at}</span>
+                <span class="log-time">#${log.id} &nbsp; ${log.created_at}</span>
             </div>
             <div class="d-flex justify-content-between align-items-center">
                 <div class="log-desc">${log.operation_desc}</div>
                 ${detailBtn}
             </div>
             <div class="log-details">
-                <span><i class="fas fa-user"></i> <strong>${log.username}</strong></span>
-                ${log.target_name ? `<span><i class=\"fas fa-tag\"></i> ${log.target_name}</span>` : ''}
-                ${log.ip_address ? `<span><i class=\"fas fa-globe\"></i> ${log.ip_address}</span>` : ''}
-                ${inlineDetail ? `<span><i class=\"fas fa-file\"></i> ${inlineDetail}</span>` : ''}
+                <span title="操作人ID: ${log.user_id || '-'}"><i class="fas fa-user"></i> <strong>${log.username}</strong></span>
+                ${log.target_type ? `<span><i class="fas fa-folder"></i> ${getTargetTypeName(log.target_type)}</span>` : ''}
+                ${log.target_name ? `<span><i class="fas fa-tag"></i> ${log.target_name}</span>` : ''}
+                ${log.ip_address ? `<span title="User-Agent: ${escapeHtmlForAttr(log.user_agent || '')}"><i class="fas fa-globe"></i> ${log.ip_address}</span>` : ''}
             </div>
         </div>`;
     }).join('');
@@ -988,9 +1026,23 @@ function getOperationTypeName(operationType) {
         'set_user_groups': '设置用户权限组',
         'set_user_overrides': '设置用户权限',
         // 系统维护
-        'system_update': '系统更新'
+        'system_update': '系统更新',
+        'ops_task': '运维任务',
+        // MES
+        'mes_delete': 'MES删除',
+        'mes_batch_delete': 'MES批量删除'
     };
     return nameMap[operationType] || operationType;
+}
+
+// 目标类型中文名
+function getTargetTypeName(t) {
+    const map = {
+        file: '文件', user: '用户', vehicle_type: '车种', product: '成品',
+        permission: '权限', system: '系统', group: '权限组', inbound: '入库',
+        inventory: '盘点', stock: '在库', defective: '不良品', mes: 'MES记录'
+    };
+    return map[t] || t;
 }
 
 // 更新分页
@@ -1080,6 +1132,8 @@ function jumpToPage() {
 function applyFilters() {
     const opEl = document.getElementById('operationTypeFilter');
     const userEl = document.getElementById('userFilter');
+    const targetEl = document.getElementById('targetTypeFilter');
+    const keywordEl = document.getElementById('keywordFilter');
     const rangeEl = document.getElementById('dateRange');
     let start_date = '';
     let end_date = '';
@@ -1099,6 +1153,8 @@ function applyFilters() {
     currentFilters = {
         operation_type: opEl ? opEl.value : '',
         user_id: userEl ? userEl.value : '',
+        target_type: targetEl ? targetEl.value : '',
+        keyword: keywordEl ? keywordEl.value.trim() : '',
         start_date,
         end_date
     };
@@ -1118,9 +1174,13 @@ function applyFilters() {
 function clearFilters() {
     const opEl = document.getElementById('operationTypeFilter');
     const userEl = document.getElementById('userFilter');
+    const targetEl = document.getElementById('targetTypeFilter');
+    const keywordEl = document.getElementById('keywordFilter');
     const rangeEl = document.getElementById('dateRange');
     if (opEl) opEl.value = '';
     if (userEl) userEl.value = '';
+    if (targetEl) targetEl.value = '';
+    if (keywordEl) keywordEl.value = '';
     if (rangeEl) rangeEl.value = '';
     // 同步自定义“操作类型”控件
     const optSearch = document.getElementById('optypeSearch');

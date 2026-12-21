@@ -102,6 +102,11 @@
                             <i class="fa fa-download mr-1"></i> 导出CSV
                         </button>
                         {% endif %}
+                        {% if can_batch_delete %}
+                        <button type="button" class="btn btn-danger" id="btn-batch-delete" disabled>
+                            <i class="fa fa-trash mr-1"></i> 批量删除<span id="batch-count"></span>
+                        </button>
+                        {% endif %}
                     </div>
                 </div>
             </div>
@@ -133,6 +138,7 @@
                     <table class="table table-hover table-sm align-middle">
                         <thead class="table-light">
                             <tr style="white-space:nowrap;">
+                                {% if can_batch_delete %}<th style="width:36px;"><input type="checkbox" id="check-all" title="全选本页"></th>{% endif %}
                                 <th>计划日期</th>
                                 <!-- 车种前置到 LOT NO 之前，业体紧跟车种 -->
                                 <th>车种</th>
@@ -284,8 +290,9 @@
         const API = '{{ api_base }}';
         const CAN_EDIT = {{ 'true' if can_edit else 'false' }};
         const CAN_DELETE = {{ 'true' if can_delete else 'false' }};
+        const CAN_BATCH_DELETE = {{ 'true' if can_batch_delete else 'false' }};
         const PER_PAGE = 20;
-        const COLS = 13;   // 列数随新增 3 列同步调整
+        const COLS = 13 + (CAN_BATCH_DELETE ? 1 : 0);   // 列数随新增 3 列同步调整
         let curPage = 1;
         let cache = {};
         let custOptions = [];   // 业体下拉选项 [{cust_code, cust_name}]
@@ -448,6 +455,7 @@
                     if (!res.success) { alert(res.message || '加载失败'); return; }
                     renderRows(res.items);
                     renderPager(res.page, res.pages, res.total);
+                    syncBatchState();
                 })
                 .catch(() => { tbody.innerHTML = '<tr><td colspan="' + COLS + '" class="text-center text-danger py-4">加载失败</td></tr>'; });
         }
@@ -472,6 +480,7 @@
                     ? '<span class="badge bg-success">已完成</span>'
                     : '<span class="badge bg-warning text-dark">未完成</span>';
                 return `<tr>
+                    ${CAN_BATCH_DELETE ? `<td class="text-center"><input type="checkbox" class="row-check" value="${g.id}" ${g.status === 'done' ? 'disabled title="已完成的计划禁止删除"' : ''}></td>` : ''}
                     <td style="white-space:nowrap;">${esc(g.plan_date)}</td>
                     <td style="white-space:nowrap;">${esc(g.vehicle_type)}</td>
                     <td style="white-space:nowrap;">${esc(g.lot_no)}</td>
@@ -572,6 +581,64 @@
                 .then(r => r.json())
                 .then(res => { if (res.success) load(curPage); else alert(res.message || '删除失败'); })
                 .catch(() => alert('删除失败'));
+        }
+
+        // ---------------- 批量删除 ----------------
+        // 已完成(done)的计划复选框被禁用，不参与勾选与批量删除
+        function selectableChecks() {
+            return Array.from(document.querySelectorAll('.row-check')).filter(el => !el.disabled);
+        }
+        function selectedIds() {
+            return selectableChecks().filter(el => el.checked).map(el => el.value);
+        }
+        function syncBatchState() {
+            const checkAll = document.getElementById('check-all');
+            const btn = document.getElementById('btn-batch-delete');
+            const countEl = document.getElementById('batch-count');
+            if (!CAN_BATCH_DELETE || !checkAll || !btn) return;
+            const checks = selectableChecks();
+            const selected = selectedIds().length;
+            checkAll.checked = checks.length > 0 && selected === checks.length;
+            checkAll.indeterminate = selected > 0 && selected < checks.length;
+            btn.disabled = selected === 0;
+            countEl.textContent = selected ? ' (' + selected + ')' : '';
+        }
+        function bindBatchEvents() {
+            if (!CAN_BATCH_DELETE) return;
+            const checkAll = document.getElementById('check-all');
+            const btn = document.getElementById('btn-batch-delete');
+            checkAll.addEventListener('change', function () {
+                selectableChecks().forEach(el => { el.checked = this.checked; });
+                syncBatchState();
+            });
+            tbody.addEventListener('change', e => {
+                if (e.target.classList.contains('row-check')) syncBatchState();
+            });
+            btn.addEventListener('click', function () {
+                const ids = selectedIds();
+                if (!ids.length) return;
+                if (!confirm('确认删除选中的 ' + ids.length + ' 条计划？已完成或已进入下一工序的记录将自动跳过。')) return;
+                this.disabled = true;
+                fetch(API + '/batch_delete', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json',
+                              'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content},
+                    body: JSON.stringify({ids: ids})
+                })
+                    .then(r => r.json())
+                    .then(res => {
+                        if (res.success) {
+                            let msg = '已删除 ' + res.deleted + ' 条';
+                            if (res.skipped && res.skipped.length) msg += '，跳过 ' + res.skipped.length + ' 条（已完成或已进入下一工序）';
+                            alert(msg);
+                            load(curPage);
+                        } else {
+                            alert(res.message || '批量删除失败');
+                            this.disabled = false;
+                        }
+                    })
+                    .catch(() => { alert('批量删除失败'); this.disabled = false; });
+            });
         }
 
         // ---------------- 业体维护 ----------------
@@ -749,6 +816,7 @@
                 del(delId);
             }
         });
+        bindBatchEvents();
 
         document.getElementById('pager').addEventListener('click', e => {
             e.preventDefault();

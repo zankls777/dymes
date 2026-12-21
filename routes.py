@@ -18686,6 +18686,27 @@ def operation_logs():
             return forbidden_page('你没有查看操作记录的权限')
     
     return render_template('operation_logs.html')
+
+
+@main_bp.route('/api/operation_logs/filter_options', methods=['GET'])
+@login_required
+def api_operation_log_filter_options():
+    """操作记录筛选选项：操作类型 / 目标类型（来自模型常量，保持同步）。"""
+    if 'user_id' not in session:
+        return jsonify({'success': False, 'error': '未登录'}), 401
+    try:
+        from models.operation_log import OperationType, TargetType
+        op_types = sorted({v for k, v in vars(OperationType).items()
+                           if k.isupper() and isinstance(v, str)})
+        target_types = sorted({v for k, v in vars(TargetType).items()
+                               if k.isupper() and isinstance(v, str)})
+        return jsonify({'success': True, 'operation_types': op_types,
+                        'target_types': target_types})
+    except Exception as e:
+        current_app.logger.error(f"获取筛选选项失败: {str(e)}", exc_info=True)
+        return jsonify({'success': False, 'error': '获取筛选选项失败'}), 500
+
+
 @main_bp.route('/api/operation_logs', methods=['GET'])
 @login_required
 def api_operation_logs():
@@ -18703,6 +18724,9 @@ def api_operation_logs():
         page, per_page = parse_page_per_page(default_per_page=25)
         operation_type = request.args.get('operation_type', '')
         user_id = request.args.get('user_id', '')
+        username = request.args.get('username', '').strip()
+        target_type = request.args.get('target_type', '').strip()
+        keyword = request.args.get('keyword', '').strip()
         start_date = request.args.get('start_date', '')
         end_date = request.args.get('end_date', '')
         
@@ -18717,6 +18741,30 @@ def api_operation_logs():
                 query = query.filter(OperationLog.user_id == int(user_id))
             except Exception as e:
                 logger.debug('操作异常已降级处理: %s', e)
+        # 操作人名称模糊筛选：同时匹配日志快照与关联账号(登录名/姓名)，兼容账号已删除仅留快照的情况
+        if username:
+            from sqlalchemy import or_
+            from models.user_info import UserInfo
+            kw_name = f'%{username}%'
+            query = query.outerjoin(
+                UserInfo, OperationLog.user_id == UserInfo.id).filter(or_(
+                    OperationLog.username.like(kw_name),
+                    UserInfo.username.like(kw_name),
+                    UserInfo.full_name.like(kw_name),
+                ))
+        # 目标类型筛选
+        if target_type:
+            query = query.filter(OperationLog.target_type == target_type)
+        # 关键字：操作描述 / 目标名称 / 操作人 / IP，任一命中
+        if keyword:
+            from sqlalchemy import or_
+            kw = f'%{keyword}%'
+            query = query.filter(or_(
+                OperationLog.operation_desc.like(kw),
+                OperationLog.target_name.like(kw),
+                OperationLog.username.like(kw),
+                OperationLog.ip_address.like(kw),
+            ))
         # 日期区间筛选（将字符串转换为 datetime）
         from datetime import datetime, time
         if start_date:
@@ -18960,6 +19008,8 @@ def api_users():
             user_list.append({
                 'id': user.id,
                 'username': user.username,
+                'full_name': getattr(user, 'full_name', '') or '',
+                'department': getattr(user, 'department', '') or '',
                 'is_admin': user.is_admin
             })
         

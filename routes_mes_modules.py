@@ -30,6 +30,16 @@ logger = logging.getLogger(__name__)
 mes_mod_bp = Blueprint('mes_mod', __name__, url_prefix='/mes')
 
 
+def _mes_log(action, desc, detail=''):
+    """MES 写操作审计：失败不影响主流程。"""
+    try:
+        from utils.operation_logger import log_action
+        from models.operation_log import OperationType, TargetType
+        log_action(action, desc, TargetType.MES, detail=detail[:2000])
+    except Exception:
+        logger.exception('MES 操作日志写入失败')
+
+
 # --------------------------------------------------------------------------
 # 页面注册表：key -> 配置
 # 模型通过延迟导入函数获取，避免模块级循环导入
@@ -603,6 +613,10 @@ def _make_page_view(key):
             can_edit=_has_perm(user, perm_edit),
             can_delete=_has_perm(user, perm_delete),
             can_download=_has_perm(user, perm_download),
+            # 批量删除：plan/production/quality 使用独立权限；price 复用删除权限
+            can_batch_delete=_has_perm(
+                user, f'can_mes_{key}_batch_delete' if key in ('plan', 'production', 'quality')
+                else perm_delete),
             # 业体维护入口（单价登陆页）使用独立权限项
             can_customer=_has_perm(user, 'can_mes_price_customer'),
             # 生产入库：单价是否可见（未授权则列表/弹窗均打码）
@@ -1295,6 +1309,8 @@ def _make_delete_view(key):
             db.session.flush()          # 先落地删除，再汇总剩余包装数量
             _sync_plan_status(lot_no, record_tenant)
         db.session.commit()
+        _mes_log('mes_delete', f"删除{PAGES[key]['title']}记录 id={record_id}",
+                 f"key={key}; id={record_id}; LOT={lot_no or ''}; 业体={record_tenant}")
         return jsonify({'success': True})
 
     view.__name__ = f'{key}_delete'
@@ -1338,8 +1354,83 @@ def price_batch_delete():
     for record in records:
         db.session.delete(record)
     db.session.commit()
+    _mes_log('mes_batch_delete', f"批量删除单价记录 {len(records)} 条",
+             f"ids={[r.id for r in records]}")
     return jsonify({'success': True, 'deleted': len(records)})
 
+
+def _make_batch_delete_view(key):
+    """通用批量删除：POST /mes/api/{key}/batch_delete，请求体 {'ids': [...]}。
+
+    与单条删除共用同一套保护逻辑，逐条校验后能删的删、不能删的跳过并回报：
+      - 权限：can_mes_{key}_batch_delete（独立权限，便于单独授权）
+      - 业体隔离：非管理员仅能命中授权业体，越权 id 忽略
+      - 工序顺序保护：计划登录/生产入库沿用单条删除的禁删规则
+    """
+    cfg = PAGES[key]
+    perm_batch = f'can_mes_{key}_batch_delete'
+
+    def view():
+        user, err = _require_perm(perm_batch)
+        if err:
+            return err
+        err = _tenant_blocked(user, cfg)
+        if err:
+            return err
+
+        from app_factory import db
+        Model = cfg['model_get']()
+
+        data = request.get_json(silent=True) or {}
+        ids = list(dict.fromkeys(int(i) for i in (data.get('ids') or [])
+                                 if str(i).isdigit()))
+        if not ids:
+            return jsonify({'success': False, 'message': '未选择要删除的记录'}), 400
+
+        query = Model.query.filter(Model.id.in_(ids))
+        # 业体隔离：非管理员仅能删除授权业体内记录
+        if cfg.get('tenant_field') and not getattr(user, 'is_admin', False):
+            tenant_col = getattr(Model, cfg['tenant_field'])
+            query = query.filter(tenant_col.in_(_tenant_list(user)))
+        records = query.all()
+        if not records:
+            return jsonify({'success': False, 'message': '记录不存在或无权删除'}), 404
+
+        deleted, skipped = 0, []
+        for record in records:
+            record_tenant = _record_tenant(record, cfg)
+            # 工序顺序保护：与单条删除保持一致
+            if key == 'plan':
+                if (record.status or '') == 'done':
+                    skipped.append({'id': record.id, 'reason': '该计划已「完成」，禁止删除'})
+                    continue
+                if _lot_has_production(record.lot_no, record_tenant) or \
+                        _lot_has_quality(record.lot_no, record_tenant):
+                    skipped.append({'id': record.id,
+                                    'reason': '该 LOT 已进入生产入库/品质检查工序，禁止删除'})
+                    continue
+            elif key == 'production':
+                if _lot_has_quality(record.lot_no, record_tenant):
+                    skipped.append({'id': record.id,
+                                    'reason': '该 LOT 已进入品质检查(包装)工序，禁止删除'})
+                    continue
+
+            lot_no = getattr(record, 'lot_no', None)
+            db.session.delete(record)
+            if key in ('quality', 'plan') and lot_no:
+                db.session.flush()
+                _sync_plan_status(lot_no, record_tenant)
+            deleted += 1
+
+        db.session.commit()
+        _mes_log('mes_batch_delete',
+                 f"批量删除{PAGES[key]['title']} {deleted} 条（跳过 {len(skipped)} 条）",
+                 f"key={key}; ids={ids}; deleted={deleted}; skipped={skipped}")
+        return jsonify({'success': True, 'deleted': deleted,
+                        'skipped': skipped, 'total': len(ids)})
+
+    view.__name__ = f'{key}_batch_delete'
+    return view
 
 
 def _make_export_view(key):
@@ -2929,6 +3020,11 @@ for _key, _cfg in PAGES.items():
     mes_mod_bp.add_url_rule(
         f'/api/{_key}/<int:record_id>', endpoint=f'{_key}_delete',
         view_func=_make_delete_view(_key), methods=['DELETE'])
+    # 批量删除：plan/production/quality 新增独立权限；price 已在下方单独注册
+    if _key in ('plan', 'production', 'quality'):
+        mes_mod_bp.add_url_rule(
+            f'/api/{_key}/batch_delete', endpoint=f'{_key}_batch_delete',
+            view_func=_make_batch_delete_view(_key), methods=['POST'])
     mes_mod_bp.add_url_rule(
         f'/api/{_key}/export', endpoint=f'{_key}_export',
         view_func=_make_export_view(_key), methods=['GET'])
