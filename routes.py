@@ -6032,8 +6032,72 @@ def _wire_drawing_circuits(part, eo, set_code, limit=200):
     return out
 
 
+def _wire_drawing_scan_time_map(lot_no, circuit_nos, fallback, batch_scan_times=None):
+    """无原生扫描时间的条目：绑定同 LOT 同图纸兄弟回路的已存扫描时间。
+
+    返回 {回路号大写: datetime}，时间格式与正常扫描条目完全一致（UTC+8 naive datetime）。
+    数据源为库内同 LOT 有号机记录的 created_at 与本批次已知 scan_at：
+    - 兄弟回路判定：同 LOT 且 wire_scan_detail 快照 SetCode 有交集；
+    - 多兄弟回路取最早时间（图纸批次起点），保证组内顺序稳定；
+    - 无兄弟回路 / 兄弟回路无扫描时间 / 无法确定图纸：回退 fallback。
+    """
+    from models.wire_scan_record import WireScanRecord
+    from models.wire_scan_detail import WireScanDetail
+    from utils.time_utils import get_utc8_time
+
+    lot_no = (lot_no or '').strip()
+    fallback = fallback or get_utc8_time()
+    targets = {(c or '').strip().upper() for c in (circuit_nos or []) if (c or '').strip()}
+    result = {c: fallback for c in targets}
+    if not lot_no or not targets:
+        return result
+
+    # 回路号 -> 所属图纸编号集合（来自保存时固化的文本快照）
+    circuit_codes = {}
+    for c, sc in (WireScanDetail.query
+                  .filter(WireScanDetail.lot_no == lot_no)
+                  .with_entities(WireScanDetail.circuit_no, WireScanDetail.set_code).all()):
+        cu, su = (c or '').strip().upper(), (sc or '').strip().upper()
+        if cu and su:
+            circuit_codes.setdefault(cu, set()).add(su)
+
+    candidates = {}      # 回路号大写 -> [库内已存 datetime]
+    batch_candidates = {}  # 回路号大写 -> [本批次原生 datetime]
+    for c, t in (WireScanRecord.query
+                 .filter(WireScanRecord.lot_no == lot_no,
+                         WireScanRecord.machine_no.isnot(None),
+                         WireScanRecord.created_at.isnot(None))
+                 .with_entities(WireScanRecord.circuit_no, WireScanRecord.created_at).all()):
+        cu = (c or '').strip().upper()
+        if cu and t:
+            candidates.setdefault(cu, []).append(t)
+    for c, t in (batch_scan_times or {}).items():
+        cu = (c or '').strip().upper()
+        if cu and t:
+            batch_candidates.setdefault(cu, []).append(t)
+    if not candidates and not batch_candidates:
+        return result
+
+    for cu in targets:
+        own_codes = circuit_codes.get(cu)
+        pool = []
+        for src_map in (batch_candidates, candidates):
+            for src, times in src_map.items():
+                if src == cu:
+                    continue
+                # 无法确定当前回路图纸时，退化为同 LOT 候选（仍保证同 LOT 连续聚合）
+                if own_codes and not (circuit_codes.get(src, set()) & own_codes):
+                    continue
+                pool.extend(times)
+            if pool:
+                break  # 本批次已有同图纸兄弟扫描时间，无需回退历史日期
+        if pool:
+            result[cu] = min(pool)
+    return result
+
+
 def _wire_autofill_incomplete(lot_no, batch_circuits, lot_info_map, now,
-                              user_id, op_name):
+                              user_id, op_name, batch_scan_times=None):
     """同图纸回路扫描不全时自动补录「录入不全」占位行（同事务，不 commit）。
 
     规则：
@@ -6113,6 +6177,9 @@ def _wire_autofill_incomplete(lot_no, batch_circuits, lot_info_map, now,
                if c.upper() not in covered and c.upper() not in placeholder_map]
     if not missing:
         return 0
+    # 补录占位行无原生扫描时间：绑定同图纸兄弟回路的扫描时间，避免时间落到保存当天
+    # 导致 /wire/data_download 日期与兄弟回路混杂（与正常条目同为 UTC+8 naive datetime）
+    scan_time_map = _wire_drawing_scan_time_map(lot_no, missing, now, batch_scan_times)
     mappings = []
     for c in missing:
         # 补齐未扫回路资料快照，保证下载页与 Excel 明细列完整
@@ -6130,7 +6197,7 @@ def _wire_autofill_incomplete(lot_no, batch_circuits, lot_info_map, now,
             'jx_eo': eo or None,
             'vehicle_type': (li.get('vehicle_type') or None),
             'remark': WIRE_INCOMPLETE_REMARK,
-            'created_at': now,
+            'created_at': scan_time_map.get(c.strip().upper(), now),
             'created_by': user_id,
             'created_by_name': op_name,
         })
@@ -6770,6 +6837,18 @@ def wire_scan_entry_batch_save():
         # 注意：bulk_insert_mappings 不触发 Python 侧 default，需显式写入 created_at
         from utils.time_utils import get_utc8_time
         now = get_utc8_time()
+        # 本批次带原生时间的条目：供兄弟回路时间绑定与自动补录共用
+        batch_time_items = [(p[0], (p[1] or '').strip().upper(), p[4])
+                            for p in parsed if p[1] and p[4]]
+        batch_scan_times = {c: t for _l, c, t in batch_time_items}
+        lot_missing_times = {}
+        for lot_no in {p[0] for p in parsed}:
+            missing_cirs = [(p[1] or '').strip().upper()
+                            for p in parsed if p[0] == lot_no and p[4] is None and p[1]]
+            if missing_cirs:
+                lot_missing_times[lot_no] = _wire_drawing_scan_time_map(
+                    lot_no, missing_cirs, now,
+                    {c: t for l, c, t in batch_time_items if l == lot_no and c})
         saved_pairs = set()
         mappings = []
         for lot_no, circuit_no, machine_no, wire_qty, scan_at in parsed:
@@ -6789,9 +6868,10 @@ def wire_scan_entry_batch_save():
                 'part_no': (li.get('part_no') or None),
                 'jx_eo': (li.get('jx_eo') or None),
                 'vehicle_type': (li.get('vehicle_type') or None),
-                # 按扫描瞬间的时间落库（前端逐条记录），缺失时回退统一保存时间，
-                # 保证同一次批量保存的 created_at 仍反映真实扫描先后顺序
-                'created_at': scan_at or now,
+                # 按扫描瞬间的时间落库（前端逐条记录），缺失时绑定同图纸兄弟回路时间；
+                # 与正常条目同为 UTC+8 naive datetime，避免日期错位导致下载页排序异常
+                'created_at': scan_at or (lot_missing_times.get(lot_no, {})
+                                          .get(circuit_up, now)),
                 'created_by': session.get('user_id'),
             })
             saved_pairs.add((lot_no, circuit_no))
@@ -6825,7 +6905,8 @@ def wire_scan_entry_batch_save():
                 sp = db.session.begin_nested()
                 try:
                     incomplete += _wire_autofill_incomplete(
-                        lot_no, circs, lot_map, now, session.get('user_id'), op_name)
+                        lot_no, circs, lot_map, now, session.get('user_id'), op_name,
+                        batch_scan_times)
                     sp.commit()
                 except Exception as fill_err:
                     sp.rollback()
