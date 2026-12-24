@@ -6507,14 +6507,15 @@ def wire_scan_entry_data():
             q = q.filter(circuit_filter)
         # 行数上限：默认窗口大时只取近期数据，防止全量查询拖慢接口
         #（上限 2000 行足够覆盖日扫码量；历史数据通过数据下载页按日期查询）
-        # 排序按 id 倒序取最近 2000 条后再反转为升序，保证最终为「扫描进入顺序」
+        # 先按时间倒序取最近 2000 条（空时间不占窗口），再在 Python 侧统一按
+        # 「created_at 正序（最早在前）、空时间排最后、id 兜底」稳定排序，
+        # 保证排序结果稳定无抖动，且不会因窗口反转把空时间条目顶到最前。
         records = (q
-                   .order_by(WireScanRecord.id.desc())
+                   .order_by(WireScanRecord.created_at.desc().nullslast(),
+                             WireScanRecord.id.desc())
                    .limit(2000)
                    .all())
-        records.reverse()
-        # 按 LOT + SetCode 图纸组聚合，与导出顺序一致；同图纸兄弟回路（含补录行）连续展示
-        records = _wire_sort_records_by_drawing(records, _wire_lot_drawing_map(records))
+        records.sort(key=_wire_time_sort_key)
         # LOT 关联信息：优先读扫描记录上固化的文本快照，缺失才回退 lot_login_info
         lot_nos = list({r.lot_no for r in records})
         lot_info = _wire_build_lot_info(records, lot_nos)
@@ -6526,8 +6527,10 @@ def wire_scan_entry_data():
         # 线束明细：直接读 wire_scan_detail 文本快照；
         # 仅历史缺口（扫码时未固化）惰性实时拉取一次并补固化，新数据零 sub_list 查询
         subl, subl_by_lot = _wire_load_snapshot_map(lot_info, lot_circuit, lazy_heal=True)
-        # 补线返回确认映射：键 LOT|回路号大写 -> 返回时间 YYYY-MM-DD，
-        # 供数据下载页同时展示「返回确认」和「返回时间」两列
+        # 补线返回确认映射：键 LOT|回路号大写 -> 返回时间字符串，
+        # 供数据下载页同时展示「返回确认」和「返回时间」两列。
+        # 注意：只要存在确认记录就写入键（时间缺失时回退 updated_at），
+        # 前端据「键是否存在」判定已返回，避免时间字段为空时被误判为未返回。
         return_confirmed = {}
         try:
             from models.wire_return_confirm import WireReturnConfirm
@@ -6539,11 +6542,12 @@ def wire_scan_entry_data():
                                 .all())
                 for c in confirm_rows:
                     key = f'{(c.lot_no or "").strip()}|{(c.circuit_no or "").strip().upper()}'
-                    # created_at 是返回确认时间，格式化为 YYYY-MM-DD 便于前端展示
+                    # 返回时间优先 created_at，缺失回退 updated_at；两者皆空仍保留键
+                    stamp = c.created_at or c.updated_at
                     day = ''
-                    if c.created_at:
+                    if stamp:
                         try:
-                            day = c.created_at.strftime('%Y-%m-%d %H:%M:%S')
+                            day = stamp.strftime('%Y-%m-%d %H:%M:%S')
                         except Exception:
                             day = ''
                     return_confirmed[key] = day
@@ -7608,95 +7612,10 @@ def wire_crimp_login_match():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
-def _wire_natural_compare(a, b):
-    """回路号自然排序：数字段按数值比较（RS2 排在 RS10 之前）。"""
-    aa = re.findall(r'\d+|\D+', str(a or ''))
-    bb = re.findall(r'\d+|\D+', str(b or ''))
-    for x, y in zip(aa, bb):
-        if x.isdigit() and y.isdigit():
-            diff = int(x) - int(y)
-            if diff:
-                return -1 if diff < 0 else 1
-        elif x != y:
-            return -1 if x < y else 1
-    return (len(aa) > len(bb)) - (len(aa) < len(bb))
-
-
-def _wire_sort_records_by_drawing(records, drawing_map):
-    """按 LOT + 图纸组(SetCode)聚合排序，使同图纸兄弟回路连续展示。
-
-    - 组间：每个 LOT 取该批最小 id 作为批次基准，保留 LOT 批次先后；
-    - LOT 内：按 SetCode 分组（无图纸编号的回退 '__NONE__' 排末尾），
-      图纸组按该组最小 id 排序；
-    - 图纸组内：按回路号自然序，再按 id（同回路多条号机行按录入先后）；
-    - drawing_map：LOT -> {回路号大写: SetCode}，由 wire_scan_detail 快照组装。
-    """
-    from functools import cmp_to_key
-
-    lot_base, group_base = {}, {}
-    for r in records:
-        lot = str(r.lot_no or '').strip()
-        rid = int(r.id or 0)
-        if lot and (lot not in lot_base or rid < lot_base[lot]):
-            lot_base[lot] = rid
-        circuits = drawing_map.get(lot) or {}
-        circuit = str(r.circuit_no or '').strip().upper()
-        set_code = (circuits.get(circuit) or '').strip().upper() or '__NONE__'
-        key = (lot, set_code)
-        if key not in group_base or rid < group_base[key]:
-            group_base[key] = rid
-
-    def compare(a, b):
-        la, lb = str(a.lot_no or '').strip(), str(b.lot_no or '').strip()
-        if la != lb:
-            da, db = lot_base.get(la, 0), lot_base.get(lb, 0)
-            return (da > db) - (da < db)
-        ca = (drawing_map.get(la) or {}).get(str(a.circuit_no or '').strip().upper(), '')
-        cb = (drawing_map.get(lb) or {}).get(str(b.circuit_no or '').strip().upper(), '')
-        ga = ca.strip().upper() or '__NONE__'
-        gb = cb.strip().upper() or '__NONE__'
-        if ga != gb:
-            # 无图纸编号的零散行排在同 LOT 各图纸组之后
-            if ga == '__NONE__':
-                return 1
-            if gb == '__NONE__':
-                return -1
-            da, db = group_base.get((la, ga), 0), group_base.get((lb, gb), 0)
-            if da != db:
-                return (da > db) - (da < db)
-            return -1 if ga < gb else 1
-        cmp_circuit = _wire_natural_compare(a.circuit_no, b.circuit_no)
-        if cmp_circuit:
-            return cmp_circuit
-        return (int(a.id or 0) > int(b.id or 0)) - (int(a.id or 0) < int(b.id or 0))
-
-    return sorted(records, key=cmp_to_key(compare))
-
-
-def _wire_lot_drawing_map(records):
-    """从固化快照 wire_scan_detail 组装 LOT -> {回路号大写: SetCode}。
-
-    仅读取本批 LOT 的快照，避免全表扫描；快照缺 SetCode 时该回路不进映射，
-    排序时自然回退到「无图纸编号」组（同 LOT 内仍连续聚合）。
-    """
-    from models.wire_scan_detail import WireScanDetail
-    lots = list({str(r.lot_no or '').strip() for r in records if (r.lot_no or '').strip()})
-    drawing_map = {}
-    if not lots:
-        return drawing_map
-    for i in range(0, len(lots), 500):
-        chunk = lots[i:i + 500]
-        rows = (WireScanDetail.query
-                .filter(WireScanDetail.lot_no.in_(chunk))
-                .with_entities(WireScanDetail.lot_no, WireScanDetail.circuit_no,
-                               WireScanDetail.set_code)
-                .all())
-        for lot, circuit, set_code in rows:
-            c_up = (circuit or '').strip().upper()
-            sc = (set_code or '').strip().upper()
-            if c_up and sc:
-                drawing_map.setdefault((lot or '').strip(), {}).setdefault(c_up, sc)
-    return drawing_map
+def _wire_time_sort_key(r):
+    """下载页/导出统一的排序键：created_at 正序、空时间排最后、id 稳定兜底。"""
+    ts = getattr(r, 'created_at', None)
+    return (ts is None, ts or datetime.min, getattr(r, 'id', 0) or 0)
 
 
 @main_bp.route('/wire/scan_entry/download')
@@ -7738,10 +7657,10 @@ def wire_scan_entry_download():
         circuit_filter = _wire_circuit_filter(request.args.get('circuit'))
         if circuit_filter is not None:
             q = q.filter(circuit_filter)
-        # 排序与下载页面展示顺序一致：按 LOT + SetCode 图纸组聚合，同图纸兄弟回路连续；
-        # 补录的「录入不全」行回到所属图纸组，不再按严格时间升序被甩到末尾。
+        # 排序与下载页面展示完全一致：严格按扫描时间正序（created_at ASC，id 兜底），
+        # 空时间排最后；不再按 LOT/图纸组聚合，确保页面与导出顺序一致、无错位。
         records = q.all()
-        records = _wire_sort_records_by_drawing(records, _wire_lot_drawing_map(records))
+        records.sort(key=_wire_time_sort_key)
         lot_nos = list({r.lot_no for r in records})
         # LOT 关联信息：优先读记录上固化的文本快照，缺失才回退 lot_login_info
         lot_info = _wire_build_lot_info(records, lot_nos)
@@ -7807,7 +7726,8 @@ def wire_scan_entry_download():
         # 「录入不全」自动补录行统一浅红底+深红字，与页面高亮保持一致
         incomplete_fill = PatternFill('solid', fgColor='FFC7CE')
         incomplete_font = Font(color='9C0006')
-        # 返回确认映射（LOT|回路号大写 -> 返回时间 YYYY-MM-DD），分批查询避免 IN 参数过多
+        # 返回确认映射（LOT|回路号大写 -> 返回时间），分批查询避免 IN 参数过多。
+        # 只要存在确认记录就写入键（时间缺失回退 updated_at），导出据此判定已返回。
         return_confirmed_map = {}
         try:
             from models.wire_return_confirm import WireReturnConfirm
@@ -7816,10 +7736,11 @@ def wire_scan_entry_download():
                 for c in WireReturnConfirm.query.filter(
                         WireReturnConfirm.lot_no.in_(chunk)).all():
                     key = f'{(c.lot_no or "").strip()}|{(c.circuit_no or "").strip().upper()}'
+                    stamp = c.created_at or c.updated_at
                     day = ''
-                    if c.created_at:
+                    if stamp:
                         try:
-                            day = c.created_at.strftime('%Y-%m-%d %H:%M:%S')
+                            day = stamp.strftime('%Y-%m-%d %H:%M:%S')
                         except Exception:
                             day = ''
                     return_confirmed_map[key] = day
@@ -7878,6 +7799,7 @@ def wire_scan_entry_download():
                 if rec_remark:
                     note_parts.append(rec_remark)
                 _rc_key = f'{r.lot_no.strip()}|{(r.circuit_no or "").strip().upper()}'
+                _rc_returned = _rc_key in return_confirmed_map
                 _rc_day = return_confirmed_map.get(_rc_key, '')
                 ws.append([
                     vehicle, eo, part_no, r.lot_no, r.circuit_no or '',
@@ -7885,7 +7807,7 @@ def wire_scan_entry_download():
                     (dtl['length_cut2'] or '') if dtl else '',
                     r.wire_qty if r.machine_no else '', div_type, tml, machine, crimp or '',
                     ' '.join(note_parts),
-                    '已返回' if _rc_day else '未返回',
+                    '已返回' if _rc_returned else '未返回',
                     r.created_by_name or '',
                     r.created_at.strftime('%Y-%m-%d %H:%M:%S') if r.created_at else '',
                     _rc_day

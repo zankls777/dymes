@@ -438,8 +438,8 @@
             let abortCtrl = null;
 
             function processResp(data) {
-                // 服务端已按 LOT + SetCode 图纸组聚合排序（同图纸兄弟回路连续、补录行回到所属组），
-                // 这里保持接口返回顺序，不再按时间重排，确保页面与 Excel 导出顺序一致。
+                // 服务端已按扫描时间严格正序返回（created_at ASC、空时间排最后、id 兜底），
+                // 这里保持接口返回顺序，不再做本地重排，确保页面与 Excel 导出顺序一致、无抖动。
                 const rows = [];
                 let no = 0;
                 // 补线返回确认映射：LOT|回路号大写 -> 返回时间 YYYY-MM-DD，由接口随数据返回
@@ -452,7 +452,10 @@
                     const li = (data.lot_info || {})[r.lot_no] || {};
                     const circUp = (r.circuit_no || '').trim().toUpperCase();
                     const confirmKey = `${String(r.lot_no).trim()}|${circUp}`;
+                    // 已返回判定：以「返回确认记录是否存在」为准（键存在即已确认），
+                    // 不依赖返回时间字符串是否非空，避免时间缺失时误判为未返回
                     const returnDay = confirmedMap[confirmKey] || '';
+                    const isReturned = Object.prototype.hasOwnProperty.call(confirmedMap, confirmKey);
                     // 取数优先用「LOT|回路」稳定键（不依赖品番/EO，LOT登录资料删除后仍命中），
                     // 未命中再回退旧的 品番|EO|回路 键
                     const byLot = (data.sublist_by_lot || {})[confirmKey];
@@ -476,7 +479,7 @@
                             machine: machine,
                             crimp: '',
                             remark: remarkTxt,
-                            return_status: returnDay ? '已返回' : '未返回',
+                            return_status: isReturned ? '已返回' : '未返回',
                             return_date: returnDay,
                         });
                     });

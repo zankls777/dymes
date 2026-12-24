@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""wire/data_download 与 Excel 导出顺序一致性回归测试。
+"""wire/data_download 页面与 Excel 导出全量排序回归测试。
 
-验证同一 LOT 下不同图纸(SetCode)的兄弟回路聚合，以及「录入不全」补录行
-回到所属图纸组；页面 /wire/scan_entry/data 与导出 /wire/scan_entry/download
-共用 _wire_sort_records_by_drawing，顺序应一致。
+改为严格按扫描时间正序后：
+- 列表与导出均按 created_at 升序（最早在前），同时间按 id 稳定排序；
+- 空时间排最后，无排序异常、条目错位；
+- 页面 /wire/scan_entry/data 与导出 /wire/scan_entry/download 顺序完全一致；
+- 同 LOT 兄弟回路因时间相邻，自然连续展示。
 
 运行：python tests/test_wire_data_download_drawing_order.py
 """
@@ -27,12 +29,10 @@ from app_factory import create_app  # noqa: E402
 from db import db  # noqa: E402
 from models.user_info import UserInfo  # noqa: E402
 from models.wire_scan_record import WireScanRecord  # noqa: E402
-from models.wire_scan_detail import WireScanDetail  # noqa: E402
-from utils.time_utils import get_utc8_time  # noqa: E402
 
 
-class WireDataDownloadDrawingOrderTestCase(unittest.TestCase):
-    """数据下载页面与 Excel 导出图纸组聚合回归。"""
+class WireDataDownloadOrderTestCase(unittest.TestCase):
+    """数据下载页面与 Excel 导出时间排序回归。"""
 
     @classmethod
     def setUpClass(cls):
@@ -44,47 +44,34 @@ class WireDataDownloadDrawingOrderTestCase(unittest.TestCase):
         self.ctx.push()
         db.drop_all()
         db.create_all()
-
         admin = UserInfo(username='wd_admin', password=generate_password_hash('x'),
                          is_admin=True, is_active=True)
         db.session.add(admin)
         db.session.commit()
 
         d = date(2026, 12, 23)
-        # LOT-A：图纸 G1 有 RS2/RS10/补录 RS1；图纸 G2 有 RS4/补录 RS3
-        # 补录行时间晚于 G2，但应回到各自图纸组内
-        self._add_record('QZ18A13Q', 'RS10', 'M-01', d, '11:16:43')
-        self._add_record('QZ18A13Q', 'RS2', 'M-02', d, '11:16:30')
-        self._add_record('QZ18A13Q', 'RS4', 'M-03', d, '11:16:50')
-        self._add_record('QZ18A13Q', 'RS1', None, d, '11:20:37', '录入不全')
-        self._add_record('QZ18A13Q', 'RS3', None, d, '11:20:38', '录入不全')
-        for circuit, set_code in [('RS1', 'G1'), ('RS2', 'G1'), ('RS10', 'G1'),
-                                  ('RS3', 'G2'), ('RS4', 'G2')]:
-            db.session.add(WireScanDetail(lot_no='QZ18A13Q', circuit_no=circuit,
-                                          set_code=set_code, seq=0, wire='AVSS'))
-        # 另一个 LOT 穿插在中间，验证 LOT 组间仍按批次先后
-        self._add_record('QZ17A01Q', 'LB1', 'M-04', d, '11:20:37', '录入不全')
-        db.session.add(WireScanDetail(lot_no='QZ17A01Q', circuit_no='LB1',
-                                      set_code='G3', seq=0, wire='AVSS'))
+        # 同 LOT 兄弟回路扫描时间相邻；另一 LOT 穿插在中间
+        self._add('QZ18A13Q', 'RS10', 'M-01', d, '11:16:43')
+        self._add('QZ18A13Q', 'RS2', 'M-02', d, '11:16:30')
+        self._add('QZ17A01Q', 'LB1', None, d, '11:20:37', '录入不全')
+        self._add('QZ18A13Q', 'RS4', 'M-03', d, '11:16:50')
+        self._add('QZ18A13Q', 'RS1', None, d, '11:17:05', '录入不全')
         db.session.commit()
 
         self.client = self.app.test_client()
         with self.client.session_transaction() as s:
             s['user_id'] = admin.id
-            s['_user_id'] = str(admin.id)
-            s['username'] = admin.username
             s['is_admin'] = True
 
     def tearDown(self):
         db.session.remove()
         self.ctx.pop()
 
-    def _add_record(self, lot, circuit, machine, d, hms, remark=None):
+    def _add(self, lot, circuit, machine, d, hms, remark=None):
         db.session.add(WireScanRecord(
             lot_no=lot, circuit_no=circuit, machine_no=machine, wire_qty=0,
             remark=remark,
-            created_at=datetime.combine(d, datetime.strptime(hms, '%H:%M:%S').time()),
-        ))
+            created_at=datetime.combine(d, datetime.strptime(hms, '%H:%M:%S').time())))
 
     def _page_order(self):
         r = self.client.get('/wire/scan_entry/data?start=2026-12-23&end=2026-12-23')
@@ -97,20 +84,31 @@ class WireDataDownloadDrawingOrderTestCase(unittest.TestCase):
         r = self.client.get('/wire/scan_entry/download?start=2026-12-23&end=2026-12-23')
         self.assertEqual(r.status_code, 200, r.data[:200])
         from openpyxl import load_workbook
-        wb = load_workbook(BytesIO(r.data))
-        ws = wb.active
+        ws = load_workbook(BytesIO(r.data)).active
         return [(ws.cell(row, 4).value, ws.cell(row, 5).value)
                 for row in range(2, ws.max_row + 1)]
 
-    def test_drawing_group_order_matches_export(self):
-        """同 LOT 同图纸兄弟回路连续，补录行回到所属图纸组；页面与导出顺序一致。"""
+    def test_time_order_matches_export(self):
+        """页面与导出严格按时间正序；补录行按自身时间插入，不再被归类重排。"""
         expected = [
-            ('QZ18A13Q', 'RS1'), ('QZ18A13Q', 'RS2'), ('QZ18A13Q', 'RS10'),
-            ('QZ18A13Q', 'RS3'), ('QZ18A13Q', 'RS4'),
-            ('QZ17A01Q', 'LB1'),
+            ('QZ18A13Q', 'RS2'),    # 11:16:30
+            ('QZ18A13Q', 'RS10'),   # 11:16:43
+            ('QZ18A13Q', 'RS4'),    # 11:16:50
+            ('QZ18A13Q', 'RS1'),    # 11:17:05 补录行
+            ('QZ17A01Q', 'LB1'),    # 11:20:37
         ]
         self.assertEqual(self._page_order(), expected)
         self.assertEqual(self._export_order(), expected)
+
+    def test_same_lot_siblings_stay_adjacent(self):
+        """同 LOT 兄弟回路因时间相邻自然连续展示，不被其他 LOT 打断。"""
+        order = self._page_order()
+        lots = [lot for lot, _ in order]
+        self.assertEqual(lots.count('QZ18A13Q'), 4)
+        # 同 LOT 的记录必须连续成块
+        first = lots.index('QZ18A13Q')
+        last = len(lots) - 1 - lots[::-1].index('QZ18A13Q')
+        self.assertEqual(last - first + 1, 4)
 
 
 if __name__ == '__main__':
