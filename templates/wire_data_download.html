@@ -438,23 +438,13 @@
             let abortCtrl = null;
 
             function processResp(data) {
-                // 排序键：created_at 升序为主（后端已按 id=时间升序返回，这里兜底保证），
-                // id 作为稳定 tiebreaker。注意：不要按回路号排序——补录行时间就在兄弟批次内，
-                // 按时间升序既能让兄弟回路自然相邻，又能保证日期列严格递增。
-                function rowTime(r) {
-                    const t = r.created_at;
-                    return t ? Date.parse(String(t).replace(' ', 'T')) : 0;
-                }
-                const sorted = (data.records || []).slice().sort((a, b) => {
-                    const ta = rowTime(a), tb = rowTime(b);
-                    if (ta !== tb) return ta - tb;
-                    return (Number(a.id) || 0) - (Number(b.id) || 0);
-                });
+                // 服务端已按 LOT + SetCode 图纸组聚合排序（同图纸兄弟回路连续、补录行回到所属组），
+                // 这里保持接口返回顺序，不再按时间重排，确保页面与 Excel 导出顺序一致。
                 const rows = [];
                 let no = 0;
                 // 补线返回确认映射：LOT|回路号大写 -> 返回时间 YYYY-MM-DD，由接口随数据返回
                 const confirmedMap = data.return_confirmed || {};
-                sorted.forEach(r => {
+                (data.records || []).forEach(r => {
                     // 号机为空的记录：仅展示「录入不全」自动补录行（同图纸未扫回路），
                     // 其余无号机中间态不入库/不展示
                     const remarkTxt = String(r.remark || '');

@@ -6446,6 +6446,8 @@ def wire_scan_entry_data():
                    .limit(2000)
                    .all())
         records.reverse()
+        # 按 LOT + SetCode 图纸组聚合，与导出顺序一致；同图纸兄弟回路（含补录行）连续展示
+        records = _wire_sort_records_by_drawing(records, _wire_lot_drawing_map(records))
         # LOT 关联信息：优先读扫描记录上固化的文本快照，缺失才回退 lot_login_info
         lot_nos = list({r.lot_no for r in records})
         lot_info = _wire_build_lot_info(records, lot_nos)
@@ -7522,6 +7524,97 @@ def wire_crimp_login_match():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+def _wire_natural_compare(a, b):
+    """回路号自然排序：数字段按数值比较（RS2 排在 RS10 之前）。"""
+    aa = re.findall(r'\d+|\D+', str(a or ''))
+    bb = re.findall(r'\d+|\D+', str(b or ''))
+    for x, y in zip(aa, bb):
+        if x.isdigit() and y.isdigit():
+            diff = int(x) - int(y)
+            if diff:
+                return -1 if diff < 0 else 1
+        elif x != y:
+            return -1 if x < y else 1
+    return (len(aa) > len(bb)) - (len(aa) < len(bb))
+
+
+def _wire_sort_records_by_drawing(records, drawing_map):
+    """按 LOT + 图纸组(SetCode)聚合排序，使同图纸兄弟回路连续展示。
+
+    - 组间：每个 LOT 取该批最小 id 作为批次基准，保留 LOT 批次先后；
+    - LOT 内：按 SetCode 分组（无图纸编号的回退 '__NONE__' 排末尾），
+      图纸组按该组最小 id 排序；
+    - 图纸组内：按回路号自然序，再按 id（同回路多条号机行按录入先后）；
+    - drawing_map：LOT -> {回路号大写: SetCode}，由 wire_scan_detail 快照组装。
+    """
+    from functools import cmp_to_key
+
+    lot_base, group_base = {}, {}
+    for r in records:
+        lot = str(r.lot_no or '').strip()
+        rid = int(r.id or 0)
+        if lot and (lot not in lot_base or rid < lot_base[lot]):
+            lot_base[lot] = rid
+        circuits = drawing_map.get(lot) or {}
+        circuit = str(r.circuit_no or '').strip().upper()
+        set_code = (circuits.get(circuit) or '').strip().upper() or '__NONE__'
+        key = (lot, set_code)
+        if key not in group_base or rid < group_base[key]:
+            group_base[key] = rid
+
+    def compare(a, b):
+        la, lb = str(a.lot_no or '').strip(), str(b.lot_no or '').strip()
+        if la != lb:
+            da, db = lot_base.get(la, 0), lot_base.get(lb, 0)
+            return (da > db) - (da < db)
+        ca = (drawing_map.get(la) or {}).get(str(a.circuit_no or '').strip().upper(), '')
+        cb = (drawing_map.get(lb) or {}).get(str(b.circuit_no or '').strip().upper(), '')
+        ga = ca.strip().upper() or '__NONE__'
+        gb = cb.strip().upper() or '__NONE__'
+        if ga != gb:
+            # 无图纸编号的零散行排在同 LOT 各图纸组之后
+            if ga == '__NONE__':
+                return 1
+            if gb == '__NONE__':
+                return -1
+            da, db = group_base.get((la, ga), 0), group_base.get((lb, gb), 0)
+            if da != db:
+                return (da > db) - (da < db)
+            return -1 if ga < gb else 1
+        cmp_circuit = _wire_natural_compare(a.circuit_no, b.circuit_no)
+        if cmp_circuit:
+            return cmp_circuit
+        return (int(a.id or 0) > int(b.id or 0)) - (int(a.id or 0) < int(b.id or 0))
+
+    return sorted(records, key=cmp_to_key(compare))
+
+
+def _wire_lot_drawing_map(records):
+    """从固化快照 wire_scan_detail 组装 LOT -> {回路号大写: SetCode}。
+
+    仅读取本批 LOT 的快照，避免全表扫描；快照缺 SetCode 时该回路不进映射，
+    排序时自然回退到「无图纸编号」组（同 LOT 内仍连续聚合）。
+    """
+    from models.wire_scan_detail import WireScanDetail
+    lots = list({str(r.lot_no or '').strip() for r in records if (r.lot_no or '').strip()})
+    drawing_map = {}
+    if not lots:
+        return drawing_map
+    for i in range(0, len(lots), 500):
+        chunk = lots[i:i + 500]
+        rows = (WireScanDetail.query
+                .filter(WireScanDetail.lot_no.in_(chunk))
+                .with_entities(WireScanDetail.lot_no, WireScanDetail.circuit_no,
+                               WireScanDetail.set_code)
+                .all())
+        for lot, circuit, set_code in rows:
+            c_up = (circuit or '').strip().upper()
+            sc = (set_code or '').strip().upper()
+            if c_up and sc:
+                drawing_map.setdefault((lot or '').strip(), {}).setdefault(c_up, sc)
+    return drawing_map
+
+
 @main_bp.route('/wire/scan_entry/download')
 @login_required
 def wire_scan_entry_download():
@@ -7561,10 +7654,10 @@ def wire_scan_entry_download():
         circuit_filter = _wire_circuit_filter(request.args.get('circuit'))
         if circuit_filter is not None:
             q = q.filter(circuit_filter)
-        # 排序与下载页面展示顺序一致：严格按扫描时间（id 等价）升序，保证日期列递增；
-        # 补录行创建时间落在兄弟批次时间段内，会自然相邻，不按回路号重排。
-        # SQL 排序直接走 created_at 索引，避免 Python 侧重排。
-        records = q.order_by(WireScanRecord.id).all()
+        # 排序与下载页面展示顺序一致：按 LOT + SetCode 图纸组聚合，同图纸兄弟回路连续；
+        # 补录的「录入不全」行回到所属图纸组，不再按严格时间升序被甩到末尾。
+        records = q.all()
+        records = _wire_sort_records_by_drawing(records, _wire_lot_drawing_map(records))
         lot_nos = list({r.lot_no for r in records})
         # LOT 关联信息：优先读记录上固化的文本快照，缺失才回退 lot_login_info
         lot_info = _wire_build_lot_info(records, lot_nos)
