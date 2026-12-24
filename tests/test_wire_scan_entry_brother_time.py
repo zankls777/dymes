@@ -112,6 +112,46 @@ class WireScanEntryBrotherTimeTestCase(unittest.TestCase):
         self.assertEqual(_wire_drawing_scan_time_map('LOT-NONE', ['RS1'], fallback),
                          {'RS1': fallback})
 
+    def test_sibling_only_placeholder_not_used_as_time(self):
+        """兄弟回路仅有「录入不全」占位行（无号机）时视为无扫描记录，回退 fallback。"""
+        fallback = datetime(2026, 12, 15, 11, 13, 23)
+        placeholder_time = datetime(2026, 12, 14, 10, 34, 13, 192000)
+        self._add_detail('LOT-PH', 'RS1', 'G1')
+        self._add_detail('LOT-PH', 'RS2', 'G1')
+        # RS2 仅有占位行（machine_no 为空），不产生有效扫描时间
+        self._add_record('LOT-PH', 'RS2', None, placeholder_time,
+                         remark=WIRE_INCOMPLETE_REMARK)
+        db.session.commit()
+        got = _wire_drawing_scan_time_map('LOT-PH', ['RS1'], fallback)
+        self.assertEqual(got['RS1'], fallback)
+
+    def test_sibling_null_created_at_ignored(self):
+        """兄弟回路记录 created_at 为空时不得绑定出 None，回退 fallback。"""
+        fallback = datetime(2026, 12, 15, 11, 13, 23)
+        self._add_detail('LOT-NULL', 'RS1', 'G1')
+        self._add_detail('LOT-NULL', 'RS2', 'G1')
+        db.session.commit()
+        # ORM/默认值会填充 created_at，用原生 SQL 显式置空才能命中「空时间」边界
+        self._add_record('LOT-NULL', 'RS2', 'M-02', None)
+        db.session.flush()
+        db.session.execute(
+            db.text("UPDATE wire_scan_record SET created_at = NULL "
+                    "WHERE lot_no = 'LOT-NULL' AND circuit_no = 'RS2'"))
+        db.session.commit()
+        got = _wire_drawing_scan_time_map('LOT-NULL', ['RS1'], fallback)
+        self.assertEqual(got['RS1'], fallback)
+        self.assertIsNotNone(got['RS1'])
+
+    def test_cross_drawing_sibling_time_not_misused(self):
+        """同 LOT 不同图纸（SetCode 无交集）的回路时间不得被误用为兄弟时间。"""
+        fallback = datetime(2026, 12, 15, 11, 13, 23)
+        self._add_detail('LOT-X', 'RS1', 'G1')
+        self._add_detail('LOT-X', 'OTHER', 'G2')
+        self._add_record('LOT-X', 'OTHER', 'M-03', datetime(2026, 12, 1, 8, 0, 0))
+        db.session.commit()
+        got = _wire_drawing_scan_time_map('LOT-X', ['RS1'], fallback)
+        self.assertEqual(got['RS1'], fallback)
+
     def test_batch_save_binds_brother_time_and_download_order(self):
         """batch_save 无 scan_at 条目与补录占位行继承兄弟时间，下载/导出排序正常。"""
         t_brother = datetime(2026, 12, 14, 10, 34, 13, 192000)
@@ -170,6 +210,34 @@ class WireScanEntryBrotherTimeTestCase(unittest.TestCase):
             lot_no='QZ08J04Q', circuit_no='RS2', remark=WIRE_INCOMPLETE_REMARK).one()
         self.assertEqual(ph.created_at, t_brother)
         self.assertIsNone(ph.created_at.tzinfo)
+
+    def test_multi_lot_batch_time_not_crossed(self):
+        """同批次多 LOT 含相同回路号：各自时间互不串用（按 LOT 隔离）。"""
+        t_a = datetime(2026, 12, 14, 10, 0, 0)
+        t_b = datetime(2026, 12, 14, 11, 0, 0)
+        self._add_detail('LOT-A2', 'RS1', 'G1')
+        self._add_detail('LOT-B2', 'RS1', 'G1')
+        db.session.commit()
+        r = self.client.post('/wire/scan_entry/batch_save', json={
+            'items': [
+                {'lot_no': 'LOT-A2', 'circuit_no': 'RS1', 'machine_no': 'M-1$1',
+                 'wire_qty': 1, 'scan_at': t_a.isoformat()},
+                {'lot_no': 'LOT-A2', 'circuit_no': 'RS9', 'machine_no': 'M-2$2',
+                 'wire_qty': 1},  # 无 scan_at，应绑定 LOT-A2 的 t_a
+                {'lot_no': 'LOT-B2', 'circuit_no': 'RS1', 'machine_no': 'M-1$1',
+                 'wire_qty': 1, 'scan_at': t_b.isoformat()},
+                {'lot_no': 'LOT-B2', 'circuit_no': 'RS9', 'machine_no': 'M-2$2',
+                 'wire_qty': 1},  # 无 scan_at，应绑定 LOT-B2 的 t_b
+            ]
+        })
+        self.assertEqual(r.status_code, 200, r.data[:200])
+        self.assertTrue(r.get_json()['success'])
+        got_a = WireScanRecord.query.filter_by(
+            lot_no='LOT-A2', circuit_no='RS9').one().created_at
+        got_b = WireScanRecord.query.filter_by(
+            lot_no='LOT-B2', circuit_no='RS9').one().created_at
+        self.assertEqual(got_a, t_a)
+        self.assertEqual(got_b, t_b)
 
 
 if __name__ == '__main__':

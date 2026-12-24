@@ -6838,9 +6838,12 @@ def wire_scan_entry_batch_save():
         from utils.time_utils import get_utc8_time
         now = get_utc8_time()
         # 本批次带原生时间的条目：供兄弟回路时间绑定与自动补录共用
+        # 按 LOT 隔离（LOT -> {回路号大写: 时间}），避免同批次多 LOT 同回路号时时间串用
         batch_time_items = [(p[0], (p[1] or '').strip().upper(), p[4])
                             for p in parsed if p[1] and p[4]]
-        batch_scan_times = {c: t for _l, c, t in batch_time_items}
+        lot_batch_scan_times = {}
+        for lot, circ, t in batch_time_items:
+            lot_batch_scan_times.setdefault(lot, {})[circ] = t
         lot_missing_times = {}
         for lot_no in {p[0] for p in parsed}:
             missing_cirs = [(p[1] or '').strip().upper()
@@ -6848,7 +6851,7 @@ def wire_scan_entry_batch_save():
             if missing_cirs:
                 lot_missing_times[lot_no] = _wire_drawing_scan_time_map(
                     lot_no, missing_cirs, now,
-                    {c: t for l, c, t in batch_time_items if l == lot_no and c})
+                    lot_batch_scan_times.get(lot_no))
         saved_pairs = set()
         mappings = []
         for lot_no, circuit_no, machine_no, wire_qty, scan_at in parsed:
@@ -6906,7 +6909,7 @@ def wire_scan_entry_batch_save():
                 try:
                     incomplete += _wire_autofill_incomplete(
                         lot_no, circs, lot_map, now, session.get('user_id'), op_name,
-                        batch_scan_times)
+                        lot_batch_scan_times.get(lot_no))
                     sp.commit()
                 except Exception as fill_err:
                     sp.rollback()
