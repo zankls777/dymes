@@ -1119,13 +1119,18 @@
                     circuitInput.select();
                     return;
                 }
-                // 同一 LOT + 回路号只入库一次：清单中已有该回路的号机行则拦截，避免重复入库
+                // 同 LOT + 回路号 只允许录入一次：已保存或待保存中已有该回路的号机记录时直接拦截。
+                // 唯一性按 LOT + 回路号 判定（不区分号机），重复回路一律禁止录入。
                 const scanCircUp = (p.circuit_no || '').trim().toUpperCase();
-                const dupRow = pending.find(x => x.lot_no === p.lot_no && x.machine_no
+                const scanLotUp = String(p.lot_no).trim();
+                const dupPending = pending.find(x => String(x.lot_no).trim() === scanLotUp && x.machine_no
                     && (x.circuit_no || '').trim().toUpperCase() === scanCircUp);
+                const dupSaved = records.find(r => String(r.lot_no).trim() === scanLotUp && r.machine_no
+                    && (r.circuit_no || '').trim().toUpperCase() === scanCircUp);
+                const dupRow = dupPending || dupSaved;
                 if (dupRow) {
                     showResult(false, `该 LOT + 回路号 <b>${esc(p.circuit_no)}</b> 已录入`
-                        + `（号机 ${esc((dupRow.machine_no || '').split('$')[0])}），不能重复录入`);
+                        + `（号机 ${esc(machineName(dupRow.machine_no))}），不能重复录入`);
                     circuitInput.select();
                     return;
                 }
@@ -1177,15 +1182,19 @@
                     machineInput.select();
                     return;
                 }
-                // 号机行按 (LOT, 回路号) 唯一：清单中已有该回路的号机行则拦截
+                // 唯一性：同 LOT + 回路号 只允许一条号机记录，重复回路一律禁止录入。
                 // 若 pending 已有同 LOT+回路 的无号机占位行（同图纸兄弟回路带入），
-                // 则直接为该占位行配上号机（保留已填数量），避免产生重复行
+                // 则直接为该占位行配上号机（保留已填数量），避免产生重复行。
                 const circUp = (currentCircuit.circuit_no || '').trim().toUpperCase();
-                const dupRow = pending.find(x => x.lot_no === p.lot_no && x.machine_no
+                const lotUp = String(p.lot_no).trim();
+                const dupPending = pending.find(x => String(x.lot_no).trim() === lotUp && x.machine_no
                     && (x.circuit_no || '').trim().toUpperCase() === circUp);
+                const dupSaved = records.find(r => String(r.lot_no).trim() === lotUp && r.machine_no
+                    && (r.circuit_no || '').trim().toUpperCase() === circUp);
+                const dupRow = dupPending || dupSaved;
                 if (dupRow) {
                     showResult(false, `该 LOT + 回路号 <b>${esc(currentCircuit.circuit_no)}</b> 已录入`
-                        + `（号机 ${esc((dupRow.machine_no || '').split('$')[0])}），不能重复录入`);
+                        + `（号机 ${esc(machineName(dupRow.machine_no))}），不能重复录入`);
                     machineInput.select();
                     return;
                 }
@@ -1260,16 +1269,18 @@
                 if (!lotNo) { showResult(false, '请填写 LOT'); manualLot.focus(); return; }
                 if (!circuitNo) { showResult(false, '请填写 回路号'); manualCircuit.focus(); return; }
                 if (!machineNo) { showResult(false, '请填写 号机'); manualMachine.focus(); return; }
-                // 查重规则与扫描框一致：同 LOT + 回路号 才算重复（同一号机不同回路允许录入）
+                // 唯一性判定与扫描一致：同 LOT + 回路号 只允许录入一次，
+                // 已保存或待保存中存在该回路（不区分号机）即直接拦截。
                 const circUp = circuitNo.trim().toUpperCase();
-                const dupSaved = records.find(r => r.lot_no === lotNo && r.machine_no
-                    && (r.circuit_no || '').trim().toUpperCase() === circUp);
-                const dupPending = pending.find(x => x.lot_no === lotNo && x.machine_no
-                    && (x.circuit_no || '').trim().toUpperCase() === circUp);
-                const dup = dupSaved || dupPending;
+                const lotUp = lotNo.trim();
+                const existSavedM = records.find(r => String(r.lot_no).trim() === lotUp
+                    && r.machine_no && (r.circuit_no || '').trim().toUpperCase() === circUp);
+                const existPendingM = pending.find(x => String(x.lot_no).trim() === lotUp
+                    && x.machine_no && (x.circuit_no || '').trim().toUpperCase() === circUp);
+                const dup = existPendingM || existSavedM;
                 if (dup) {
                     showResult(false, `该 LOT + 回路号 <b>${esc(circuitNo)}</b> 已录入`
-                        + `（号机 ${esc((dup.machine_no || '').split('$')[0])}），不能重复录入`);
+                        + `（号机 ${esc(machineName(dup.machine_no))}），不能重复录入`);
                     manualMachine.select();
                     return;
                 }
@@ -1621,6 +1632,21 @@
 
             loadData();
             loadPendingCache();
+            // 草稿恢复的待保存行不会经过扫描流程，需补一次同图纸检测，
+            // 否则「已恢复未保存数据」场景下兄弟回路永远带不出来。
+            setTimeout(function() {
+                if (!(autoSameDrawingToggle && autoSameDrawingToggle.checked)) return;
+                const seenLc = new Set();
+                pending.forEach(function(p) {
+                    const lot = String(p.lot_no || '').trim();
+                    const circ = String(p.circuit_no || '').trim();
+                    if (!lot || !circ) return;
+                    const k = lot + '|' + circ.toUpperCase();
+                    if (seenLc.has(k)) return;
+                    seenLc.add(k);
+                    checkSameDrawing(lot, circ);
+                });
+            }, 600);
             circuitInput.focus();
         })();
     </script>

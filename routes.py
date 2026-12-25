@@ -5892,6 +5892,44 @@ def _wire_stamp_lot_records(lot_no, part, eo, vehicle):
     }, synchronize_session=False)
 
 
+def _wire_lot_part_eo(lot_no, circuit_no=None):
+    """从本 LOT 已固化的快照或扫描记录反推品番/EO（登录资料缺失时的兜底）。
+
+    优先取当前回路的快照行，其次该 LOT 任意快照行，最后取扫描记录上的文本快照。
+    返回 (part_no, jx_eo)；任一为空则返回 ('', '')，不做猜测。
+    """
+    from models.wire_scan_detail import WireScanDetail
+    from models.wire_scan_record import WireScanRecord
+    lot_no = (lot_no or '').strip()
+    if not lot_no:
+        return '', ''
+    cu = (circuit_no or '').strip().upper()
+
+    def _pick(rows):
+        for p, e in rows:
+            p, e = (p or '').strip(), (e or '').strip()
+            if p and e:
+                return p, e
+        return '', ''
+
+    if cu:
+        rows = (WireScanDetail.query
+                .filter(WireScanDetail.lot_no == lot_no,
+                        db.func.upper(db.func.trim(WireScanDetail.circuit_no)) == cu)
+                .with_entities(WireScanDetail.part_no, WireScanDetail.jx_eo).all())
+        part, eo = _pick(rows)
+        if part and eo:
+            return part, eo
+    rows = (WireScanDetail.query.filter(WireScanDetail.lot_no == lot_no)
+            .with_entities(WireScanDetail.part_no, WireScanDetail.jx_eo).limit(20).all())
+    part, eo = _pick(rows)
+    if part and eo:
+        return part, eo
+    rows = (WireScanRecord.query.filter(WireScanRecord.lot_no == lot_no)
+            .with_entities(WireScanRecord.part_no, WireScanRecord.jx_eo).limit(20).all())
+    return _pick(rows)
+
+
 def _wire_snapshot_dicts(lot_no, circuit_no):
     """读取 (lot, circuit) 已固化的文本快照（按 seq 排序），返回 dict 列表。"""
     from models.wire_scan_detail import WireScanDetail
@@ -6659,8 +6697,12 @@ def wire_scan_entry_scan_machine():
                                       WireScanRecord.remark == ''))
                        .order_by(WireScanRecord.id)
                        .first())
-        # 号机行唯一入库：同一 LOT + 回路号已存在号机记录时直接拦截，避免重复入库
+        # 唯一性：同 LOT + 回路号 只允许一条号机记录，重复回路一律拦截。
         circuit_up = (circuit_row.circuit_no or '').strip().upper() if circuit_row else ''
+        # LOT 登录信息与操作人姓名（拦截前也需展示，提前取出）
+        li_row = LotLoginInfo.query.filter_by(lot_no=lot_no).first()
+        uid = session.get('user_id')
+        op_name = _wire_op_name(uid)
         if circuit_up:
             dup = (WireScanRecord.query
                    .filter(WireScanRecord.lot_no == lot_no,
@@ -6683,9 +6725,6 @@ def wire_scan_entry_scan_machine():
                 db.func.upper(db.func.trim(WireScanRecord.circuit_no)) == circuit_up,
                 WireScanRecord.remark == WIRE_INCOMPLETE_REMARK
             ).delete(synchronize_session=False)
-        li_row = LotLoginInfo.query.filter_by(lot_no=lot_no).first()
-        uid = session.get('user_id')
-        op_name = _wire_op_name(uid)
         rec = WireScanRecord(lot_no=lot_no, circuit_no=circuit_row.circuit_no if circuit_row else None,
                              machine_no=machine_no, wire_qty=0,
                              part_no=(li_row.part_no if li_row else None),
@@ -6794,7 +6833,8 @@ def wire_scan_entry_batch_save():
         if not parsed:
             return jsonify({'success': False, 'error': '没有可保存的数据'}), 400
 
-        # 同一 LOT + 回路号只入库一次：批次内重复时保留最后一条（数量以最终填写为准）
+        # 唯一入库规则：同 LOT + 回路号 只允许一条号机记录，重复回路一律禁止入库。
+        # 批次内重复时保留最后一条（数量以最终填写为准）。
         deduped, seen_keys, batch_dups = [], set(), []
         for item in reversed(parsed):
             circuit_up = (item[1] or '').strip().upper()
@@ -6813,7 +6853,7 @@ def wire_scan_entry_batch_save():
         for lr in LotLoginInfo.query.filter(LotLoginInfo.lot_no.in_(lot_nos)).all():
             lot_map[lr.lot_no] = {'part_no': lr.part_no, 'jx_eo': lr.jx_eo,
                                   'vehicle_type': lr.vehicle_type}
-        # 库内已入库的 (LOT, 回路号)：重复扫描不再新增记录
+        # 库内已入库的 (LOT, 回路号)：同 LOT + 回路号 已存在号机记录即视为重复，不再新增。
         existing_keys = set()
         for lot_no, circuit_no in (WireScanRecord.query
                                    .filter(WireScanRecord.lot_no.in_(lot_nos),
@@ -6859,7 +6899,7 @@ def wire_scan_entry_batch_save():
         saved_pairs = set()
         mappings = []
         for lot_no, circuit_no, machine_no, wire_qty, scan_at in parsed:
-            # 同一 LOT + 回路号已入库：跳过，保证只入库一次
+            # 同 LOT + 回路号 已入库：跳过，保证同一回路只入库一次
             circuit_up = (circuit_no or '').strip().upper()
             if circuit_up and (lot_no, circuit_up) in existing_keys:
                 skipped_dups.append(f'{lot_no}/{circuit_no}')
@@ -6951,17 +6991,22 @@ def wire_scan_entry_same_drawing():
         if not lot or not circuit:
             return jsonify({'success': False, 'error': '缺少参数'}), 400
         li = (LotLoginInfo.query.filter_by(lot_no=lot).first())
-        if not li or not li.part_no or not li.jx_eo:
-            # LOT登录资料已删除或未登记品番/EO：回退该 LOT 已固化的兄弟回路快照，
-            # 保证「已拉取过的信息不丢失」（不查询 sub_list、不依赖登录资料）
-            snap_circuits = _wire_snapshot_sibling_circuits(lot, circuit.upper())
-            if snap_circuits:
-                return jsonify({'success': True, 'circuits': snap_circuits,
-                                'drawing': '', 'snapshot': True}), 200
-            return jsonify({'success': False, 'error': 'LOT未登录品番/EO',
-                            'reason': 'no_login'}), 200
-        part = li.part_no.strip()
-        eo = li.jx_eo.strip()
+        part = (li.part_no or '').strip() if li else ''
+        eo = (li.jx_eo or '').strip() if li else ''
+        if not part or not eo:
+            # LOT登录资料已删除或未登记品番/EO：先从本 LOT 已固化的快照/扫描记录反推品番/EO，
+            # 反推成功仍走实时同图纸查询（保证资料齐全时能自动带入兄弟回路）；
+            # 反推失败才回退快照兄弟回路，避免「已拉取过的信息丢失」。
+            snap_part, snap_eo = _wire_lot_part_eo(lot, circuit)
+            if snap_part and snap_eo:
+                part, eo = snap_part, snap_eo
+            else:
+                snap_circuits = _wire_snapshot_sibling_circuits(lot, circuit.upper())
+                if snap_circuits:
+                    return jsonify({'success': True, 'circuits': snap_circuits,
+                                    'drawing': '', 'snapshot': True}), 200
+                return jsonify({'success': False, 'error': 'LOT未登录品番/EO',
+                                'reason': 'no_login'}), 200
         cu = circuit.upper()
         # 找到当前回路的明细，取其 SetCode 图纸编号
         # 资料拉取：活跃精确 → 组合存在则冻结精确 → 归一化兜底（与 _wire_sublist_circuit_rows 同策略）
