@@ -1003,6 +1003,16 @@
                 return task;
             }
 
+            // 开关切换时必须清空「同图纸检测」缓存：
+            // 否则「取消勾选 → 再启用」后，同一 LOT+回路 会命中残留的 TTL 去重记录直接返回，
+            // 表现为开关再启用后失效（不再自动带入兄弟回路）。
+            if (autoSameDrawingToggle) {
+                autoSameDrawingToggle.addEventListener('change', function() {
+                    _sameDrawingDone.clear();
+                    _sameDrawingInflight.clear();
+                });
+            }
+
             // ---------- 标签拍照识别：离线识别二维码+文字，修正压高为标签实测 CCH ----------
             const photoBtn = document.getElementById('photoBtn');
             const photoInput = document.getElementById('photoInput');
