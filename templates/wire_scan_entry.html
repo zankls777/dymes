@@ -934,11 +934,16 @@
 
             // 扫描后检测同 LOT 同图纸编号（SetCode 主体）的其他回路，自动带入待保存数据并提醒
             const _sameDrawingInflight = new Map();
-            const _sameDrawingDone = new Set(); // 已检测过的 (lot, circuit)，避免重复请求
+            // 已检测过的 (lot, circuit) -> 时间戳。仅对「确定性结果」做短期去重：
+            // 之前是永久去重，导致 LOT 尚未登录品番/EO 时扫一次（no_login）就再也不重试，
+            // 表现为「开关开着却不生效」。改为 TTL 去重 + 仅成功且确认无兄弟时记录。
+            const _sameDrawingDone = new Map();
+            const SAME_DRAWING_TTL = 3 * 60 * 1000; // 3 分钟内不重复请求，过期后允许重试
 
             async function checkSameDrawing(lotNo, circuitNo) {
-                const reqKey = `${lotNo}|${circuitNo}`;
-                if (_sameDrawingDone.has(reqKey)) return;
+                const reqKey = `${String(lotNo).trim()}|${String(circuitNo || '').trim().toUpperCase()}`;
+                const ts = _sameDrawingDone.get(reqKey);
+                if (ts && Date.now() - ts < SAME_DRAWING_TTL) return;
                 if (_sameDrawingInflight.has(reqKey)) return _sameDrawingInflight.get(reqKey);
                 const task = (async function() {
                     try {
@@ -946,14 +951,26 @@
                             headers: { 'X-CSRFToken': CSRF }
                         });
                         const data = await resp.json();
-                        _sameDrawingDone.add(reqKey);
-                        if (!data.success || !(data.circuits || []).length) return;
+                        // LOT 未登录品番/EO、请求失败等「非确定性」结果：不记录去重，
+                        // 允许后续（号机阶段 / 再次扫描 / 资料补齐后）重新拉取
+                        if (!data || !data.success) return;
+                        // 仅当确认为「同图纸无其他兄弟回路」时才做 TTL 去重
+                        if (!(data.circuits || []).length) {
+                            _sameDrawingDone.set(reqKey, Date.now());
+                            return;
+                        }
                         const list = data.circuits;
                         let added = 0;
+                        // 回路号比较统一大写去空格，避免大小写/空格差异导致误判为已存在
+                        const normCirc = s => String(s == null ? '' : s).trim().toUpperCase();
+                        const lotKeyUp = String(lotNo).trim();
                         list.forEach(c => {
-                            // 去重：已保存 / 已待保存 的同回路跳过
-                            if (records.some(r => r.lot_no === lotNo && r.circuit_no === c.circuit)) return;
-                            if (pending.some(p => p.lot_no === lotNo && p.circuit_no === c.circuit)) return;
+                            // 去重：已保存 / 已待保存 的同回路跳过（大小写无关）
+                            const cUp = normCirc(c.circuit);
+                            if (records.some(r => String(r.lot_no).trim() === lotKeyUp
+                                && normCirc(r.circuit_no) === cUp)) return;
+                            if (pending.some(p => String(p.lot_no).trim() === lotKeyUp
+                                && normCirc(p.circuit_no) === cUp)) return;
                             pending.push({ tmpId: 'p' + (++tmpSeq), lot_no: lotNo, circuit_no: c.circuit, machine_no: '', wire_qty: 0, created_by_name: CURRENT_USER_NAME });
                             added++;
                             // 兄弟回路资料立即合并：优先用 LOT|回路 稳定键（不依赖品番/EO），
@@ -1183,6 +1200,15 @@
                 }
                 // 号机配对成功后再次确认资料已拉取（若回路号阶段 LOT 尚未登录，此处补齐）
                 const detailTask = fetchCircuitDetail(p.lot_no, currentCircuit.circuit_no);
+                // 同图纸兄弟回路自动带入：号机阶段补一次触发。
+                // 回路号阶段 LOT 常未登录品番/EO（no_login），此处资料已补齐，重试可正常带入；
+                // 去重为 TTL 且仅在「确认无兄弟」时记录，不会造成重复行或重复请求。
+                // 注意：currentCircuit 稍后会被置空，这里先捕获回路号供异步回调使用。
+                const scanCircuitNo = currentCircuit.circuit_no;
+                if (autoSameDrawingToggle && autoSameDrawingToggle.checked) {
+                    Promise.resolve(detailTask).then(() =>
+                        checkSameDrawing(p.lot_no, scanCircuitNo));
+                }
                 // 资料拉取完成后，按匹配键拉取「用户登录维护的压高」；无匹配不显示
                 Promise.resolve(detailTask).then(() =>
                     fetchUserCrimp(p.lot_no, currentCircuit.circuit_no, p.machine_no));
