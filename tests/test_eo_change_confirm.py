@@ -160,10 +160,12 @@ class TestEoCompare(unittest.TestCase):
         ws.title = '汇总'
         _fill_sheet(ws, ['品番', '基准EO', '对比EO', '结论'], _summary_rows(results))
         for diff_type, (label, _c) in DIFF_TYPES.items():
-            extra = ['变更字段', '基准值', '对比值'] if diff_type == 'modified' else []
-            _fill_sheet(wb.create_sheet(f'SubList-{label}'), _headers(SUB_FIELDS) + extra,
+            with_change = diff_type == 'modified'
+            _fill_sheet(wb.create_sheet(f'SubList-{label}'),
+                        _headers(SUB_FIELDS, with_change),
                         _iter_diff_rows(results, 'sublist', SUB_FIELDS, diff_type), diff_type)
-            _fill_sheet(wb.create_sheet(f'UsageList-{label}'), _headers(USE_FIELDS) + extra,
+            _fill_sheet(wb.create_sheet(f'UsageList-{label}'),
+                        _headers(USE_FIELDS, with_change),
                         _iter_diff_rows(results, 'usagelist', USE_FIELDS, diff_type), diff_type)
 
         buf = io.BytesIO()
@@ -175,6 +177,17 @@ class TestEoCompare(unittest.TestCase):
         header = [c.value for c in reloaded['SubList-修改'][1]]
         self.assertIn('回路号', header)
         self.assertIn('变更字段', header)
+        # 变更字段/基准值/对比值应紧跟在 品番/基准EO/对比EO 之后，而不是排在最后
+        self.assertEqual(header[:6], ['品番', '基准EO', '对比EO',
+                                      '变更字段', '基准值', '对比值'])
+        data_row = [c.value for c in reloaded['SubList-修改'][2]]
+        self.assertEqual(data_row[3], '套线编码')
+        self.assertEqual(data_row[4], 'A')
+        self.assertEqual(data_row[5], 'B')
+        # 新增/删除表不含变更三列
+        added_header = [c.value for c in reloaded['SubList-新增'][1]]
+        self.assertNotIn('变更字段', added_header)
+        self.assertEqual(added_header[:3], ['品番', '基准EO', '对比EO'])
 
 
 def _compare_stub(row):

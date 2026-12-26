@@ -363,22 +363,33 @@
         }).join('');
     }
 
-    function baseColumns(fields) {
-        return ['品番', '基准EO', '对比EO'].map(function (h) {
+    function baseColumns(fields, withChange) {
+        var lead = ['品番', '基准EO', '对比EO'];
+        if (withChange) { lead = lead.concat(['变更字段', '基准值', '对比值']); }
+        return lead.map(function (h) {
             return '<th>' + escapeHtml(h) + '</th>';
         }).join('') + fields.map(function (f) {
             return '<th>' + escapeHtml(f[1]) + '</th>';
         }).join('');
     }
 
-    function rowValuesHtml(res, row, fields) {
-        return [res.part, res.base_eo, res.compare_eo].concat(
-            fields.map(function (f) {
-                return (row.values && row.values[f[0]] !== undefined) ? row.values[f[0]] : '';
-            })
-        ).map(function (v) {
+    /** 标识列：品番 / 基准EO / 对比EO */
+    function identityCells(res) {
+        return [res.part, res.base_eo, res.compare_eo].map(function (v) {
             return '<td>' + escapeHtml(v) + '</td>';
         }).join('');
+    }
+
+    /** 字段值列（不含标识列） */
+    function fieldCellsHtml(row, fields) {
+        return fields.map(function (f) {
+            var v = (row.values && row.values[f[0]] !== undefined) ? row.values[f[0]] : '';
+            return '<td>' + escapeHtml(v) + '</td>';
+        }).join('');
+    }
+
+    function rowValuesHtml(res, row, fields) {
+        return identityCells(res) + fieldCellsHtml(row, fields);
     }
 
     /** 渲染某个差异类型的表格：新增/删除逐行展示，修改按字段展开 */
@@ -392,18 +403,20 @@
         }
 
         var meta = DIFF_META.find(function (m) { return m.key === diffType; });
-        var head = baseColumns(fields);
+        var head = baseColumns(fields, diffType === 'modified');
         var body;
 
         if (diffType === 'modified') {
-            head += '<th>变更字段</th><th>基准值</th><th>对比值</th>';
+            // 变更字段/基准值/对比值紧跟标识列，其余字段列在后
             body = rows.map(function (row) {
-                var baseCells = rowValuesHtml(res, row, fields);
+                var restCells = fieldCellsHtml(row, fields);
                 return row.changes.map(function (ch) {
-                    return '<tr class="' + meta.rowCls + '">' + baseCells +
+                    return '<tr class="' + meta.rowCls + '">' +
+                        identityCells(res) +
                         '<td class="change-cell">' + escapeHtml(ch.label) + '</td>' +
                         '<td class="val-base">' + escapeHtml(ch.base) + '</td>' +
-                        '<td class="val-compare">' + escapeHtml(ch.compare) + '</td></tr>';
+                        '<td class="val-compare">' + escapeHtml(ch.compare) + '</td>' +
+                        restCells + '</tr>';
                 }).join('');
             }).join('');
         } else {

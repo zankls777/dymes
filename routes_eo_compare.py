@@ -401,12 +401,19 @@ def api_compare():
                     'results': results})
 
 
-def _headers(fields):
-    return ['品番', '基准EO', '对比EO'] + [label for _, label in fields]
+IDENTITY_HEADERS = ['品番', '基准EO', '对比EO']
+CHANGE_HEADERS = ['变更字段', '基准值', '对比值']
+
+
+def _headers(fields, with_change=False):
+    """明细表表头。修改类表把「变更字段/基准值/对比值」紧跟在标识列之后置前，
+    避免必须横向滚动到最后三列才能看到改了什么。"""
+    lead = IDENTITY_HEADERS + (CHANGE_HEADERS if with_change else [])
+    return lead + [label for _, label in fields]
 
 
 def _iter_diff_rows(results, scope, fields, diff_type):
-    """产出差异行；修改类按「字段变化」展开成多行，行尾追加字段/基准值/对比值。"""
+    """产出差异行；修改类按「字段变化」展开成多行，字段/基准值/对比值置前置。"""
     for res in results:
         block = res[scope]
         if diff_type in ('added', 'removed'):
@@ -415,10 +422,10 @@ def _iter_diff_rows(results, scope, fields, diff_type):
                       [row['values'].get(f, '') for f, _ in fields]
             continue
         for row in block['modified']:
-            head = [res['part'], res['base_eo'], res['compare_eo']] + \
-                   [row['values'].get(f, '') for f, _ in fields]
+            values = [row['values'].get(f, '') for f, _ in fields]
             for change in row['changes']:
-                yield head + [change['label'], change['base'], change['compare']]
+                yield [res['part'], res['base_eo'], res['compare_eo'],
+                       change['label'], change['base'], change['compare']] + values
 
 
 def _fill_sheet(ws, headers, rows, diff_type=None):
@@ -478,10 +485,12 @@ def api_export():
                 _summary_rows(results))
 
     for diff_type, (label, _color) in DIFF_TYPES.items():
-        extra = ['变更字段', '基准值', '对比值'] if diff_type == 'modified' else []
-        _fill_sheet(wb.create_sheet(f'SubList-{label}'), _headers(SUB_FIELDS) + extra,
+        with_change = diff_type == 'modified'
+        _fill_sheet(wb.create_sheet(f'SubList-{label}'),
+                    _headers(SUB_FIELDS, with_change),
                     _iter_diff_rows(results, 'sublist', SUB_FIELDS, diff_type), diff_type)
-        _fill_sheet(wb.create_sheet(f'UsageList-{label}'), _headers(USE_FIELDS) + extra,
+        _fill_sheet(wb.create_sheet(f'UsageList-{label}'),
+                    _headers(USE_FIELDS, with_change),
                     _iter_diff_rows(results, 'usagelist', USE_FIELDS, diff_type), diff_type)
 
     output = io.BytesIO()
