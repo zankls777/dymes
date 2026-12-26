@@ -262,6 +262,7 @@ def create_app():
     from routes_user_mgmt import user_mgmt_bp
     from routes_app_update import app_update_bp
     from routes_ops import ops_bp
+    from routes_eo_compare import eo_bp
     from routes_jingxin_download import jingxin_bp
 
     # 注册蓝图
@@ -276,6 +277,8 @@ def create_app():
     app.register_blueprint(app_update_bp)
     # 白名单运维任务：预登记脚本，仅管理员执行
     app.register_blueprint(ops_bp)
+    # EO 变更确认：同车种同一品番不同 EO 的 SubList / UsageList 差异对比
+    app.register_blueprint(eo_bp)
     # 资料自动下载(京信)：站点目录抓取与图纸批量下载，仅系统管理员可用
     app.register_blueprint(jingxin_bp)
 
@@ -311,6 +314,13 @@ def create_app():
     try:
         from app_factory import csrf as _csrf
         _csrf.exempt(ops_bp)
+    except Exception:
+        pass
+
+    # EO 变更确认接口使用 JSON + fetch 调用，豁免 CSRF（与 rbac / mes 策略一致）
+    try:
+        from app_factory import csrf as _csrf
+        _csrf.exempt(eo_bp)
     except Exception:
         pass
 

@@ -16,6 +16,7 @@ MODULES = [
     ('index', '首页', 10),
     ('file_management', '文件管理', 20),
     ('file_comparison', '文件对比', 30),
+    ('eo_change_confirm', 'EO变更确认', 35),
     ('sub_list', 'SubList', 40),
     ('usage_list', 'UsageList', 50),
     ('products', '成品管理', 60),
@@ -95,6 +96,10 @@ PERMISSION_CATALOG = [
     _p('can_file_comparison', '数据对比页面访问', 'file_comparison', 'page', 10),
     _p('can_file_comparison_compare', '执行对比', 'file_comparison', 'action', 20),
     _p('can_file_comparison_download', '下载对比结果', 'file_comparison', 'action', 30),
+
+    # ---------- EO变更确认 ----------
+    _p('can_eo_change_confirm', 'EO变更确认页面访问', 'eo_change_confirm', 'page', 10),
+    _p('can_eo_change_confirm_export', '导出对比结果', 'eo_change_confirm', 'action', 20),
 
     # ---------- SubList ----------
     _p('can_sub_list', 'SubList 页面访问', 'sub_list', 'page', 10),

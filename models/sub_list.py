@@ -29,6 +29,11 @@ class SubList(db.Model):
         # 并聚合 COUNT(id)/MIN(is_frozen)。附带 is_frozen 使该索引成为覆盖索引，
         # 扫描索引即可完成分组与聚合，无需回表读取 183 万行。
         db.Index('idx_sub_list_pno_eo_vehicle', 'SubPno', 'EoKsc', 'VehicleType', 'is_frozen'),
+        # 性能优化：EO 变更确认页按 (VehicleType, SubPno, EoKsc) 分组统计行数。
+        # 把过滤列 deleted/is_frozen 放在分组列之前，使该查询成为纯覆盖索引扫描：
+        # 大车种（如 SP3k_FLOOR，15 万行）分组统计由 14.7s 降至 0.04s。
+        db.Index('idx_sub_list_veh_flags_pno_eo',
+                 'VehicleType', 'deleted', 'is_frozen', 'SubPno', 'EoKsc'),
     )
 
     id = db.Column(db.Integer, primary_key=True)

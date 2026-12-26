@@ -31,6 +31,7 @@ PAGE_DEFS = {
     'file_management': {'title': '文件管理', 'endpoint': 'main.file_management', 'tab': '文件管理', 'perm': 'can_file_management'},
     'nas_search': {'title': 'NAS文件搜索', 'endpoint': 'nas.file_search_page', 'tab': 'NAS文件搜索', 'perm': 'can_nas_file_search'},
     'file_comparison': {'title': '数据差异对比', 'endpoint': 'main.file_comparison', 'tab': '数据差异对比', 'perm': 'can_file_comparison'},
+    'eo_change_confirm': {'title': 'EO变更确认', 'endpoint': 'eo_confirm.page', 'tab': 'EO变更确认', 'perm': 'can_eo_change_confirm'},
     'rw_comparison': {'title': 'RW核对', 'endpoint': 'main.rw_comparison', 'tab': 'RW核对', 'perm': 'can_rw_comparison'},
     'rw_cad': {'title': 'RW图纸产出', 'endpoint': 'cad.rw_cad_page', 'tab': 'RW图纸产出', 'perm': 'can_rw_comparison'},
     'products': {'title': '成品', 'endpoint': 'main.products', 'tab': '成品', 'perm': 'can_products'},
@@ -88,6 +89,7 @@ ENTRY_DEFS = {
     'file_management': {'title': '文件管理', 'icon': 'fa-folder', 'page': 'file_management', 'flat': True},
     'nas_search': {'title': 'NAS文件搜索', 'icon': 'fa-server', 'page': 'nas_search', 'flat': True},
     'file_comparison': {'title': '数据差异对比', 'icon': 'fa-code-fork', 'page': 'file_comparison', 'flat': True},
+    'eo_change_confirm': {'title': 'EO变更确认', 'icon': 'fa-random', 'page': 'eo_change_confirm', 'flat': True},
     'rw_comparison': {'title': 'RW核对', 'icon': 'fa-exchange', 'page': 'rw_comparison', 'flat': True},
     'rw_cad': {'title': 'RW图纸产出', 'icon': 'fa-file-image-o', 'page': 'rw_cad', 'flat': True},
     'products': {'title': '成品', 'icon': 'fa-cube', 'page': 'products', 'flat': True},
@@ -138,7 +140,7 @@ ENTRY_DEFS = {
 DEFAULT_GROUPS = [
     {'key': 'material', 'title': '资材与文件', 'entries': [
         'sub_list', 'usage_list', 'file_management', 'nas_search',
-        'file_comparison', 'rw_comparison', 'rw_cad',
+        'file_comparison', 'eo_change_confirm', 'rw_comparison', 'rw_cad',
         'tape_calculator', 'sheet_calculator', 'tube_calculator',
         'material_inbound_daily', 'material_inbound',
         'corrugated_location', 'corrugated_location_search',

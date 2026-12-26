@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
+    <title>{{ page_title or 'EO变更确认' }} - 大焱资料管理系统</title>
+    <link href="../static/css/bootstrap.min.css" rel="stylesheet">
+    <link href="../static/css/font-awesome.min.css" rel="stylesheet">
+    {% include '_styles.html' %}
+    <style>
+        .eo-toolbar { background: #fff; border-radius: 8px; padding: 14px 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+        .eo-hint { color: #6c757d; font-size: .86rem; }
+        .part-table-wrap { max-height: 46vh; overflow: auto; border: 1px solid #e5e9f0; border-radius: 6px; }
+        .part-table { margin-bottom: 0; font-size: .88rem; }
+        .part-table thead th { position: sticky; top: 0; z-index: 2; background: #f1f6ff; white-space: nowrap; }
+        .part-table td { vertical-align: middle; }
+        .part-table .eo-select { min-width: 92px; padding: 2px 6px; font-size: .84rem; }
+        .stat-badge { font-size: .8rem; font-weight: 600; padding: 3px 8px; border-radius: 10px; }
+        .stat-added { background: #e6ffed; color: #1a7f37; }
+        .stat-removed { background: #fdecea; color: #b42318; }
+        .stat-modified { background: #fff7e0; color: #a15c00; }
+        .stat-none { background: #f1f3f5; color: #868e96; }
+
+        .result-card { border-radius: 8px; margin-bottom: 16px; }
+        .diff-table { font-size: .84rem; margin-bottom: 0; }
+        .diff-table th { background: #f8f9fa; white-space: nowrap; }
+        .diff-table td { white-space: nowrap; }
+        .row-added > td { background: #f2fff5; }
+        .row-removed > td { background: #fff5f4; }
+        .row-modified > td { background: #fffaf0; }
+        .change-cell { font-weight: 600; color: #a15c00; }
+        .val-base { color: #b42318; text-decoration: line-through; }
+        .val-compare { color: #1a7f37; font-weight: 600; }
+        .loading-mask { position: fixed; inset: 0; background: rgba(255,255,255,.6); z-index: 2000; display: none; align-items: center; justify-content: center; }
+        .loading-mask.show { display: flex; }
+        .tab-pane-scroll { max-height: 60vh; overflow: auto; }
+        .empty-block { color: #868e96; padding: 14px; text-align: center; }
+        .nav-tabs .nav-link { padding: 6px 14px; font-size: .9rem; }
+    </style>
+</head>
+<body>
+    {% include '_navbar.html' %}
+    <div class="container-fluid mt-4 mb-5">
+        <div class="d-flex justify-content-between flex-wrap align-items-center pt-2 pb-2 mb-3 border-bottom">
+            <h1 class="h4 mb-0"><i class="fa fa-exchange text-primary me-2"></i>{{ page_title or 'EO变更确认' }}</h1>
+            <span class="eo-hint">
+                对比口径：SubList 按 <b>回路号(Circuit)</b> 匹配，UsageList 按 <b>品番+长度(KscPno+Length)</b> 匹配；
+                <span id="scopeHint">仅统计未删除且未冻结的数据</span>
+            </span>
+        </div>
+
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                {% for category, message in messages %}
+                    <div class="alert alert-{{ 'danger' if category == 'error' else category }} alert-dismissible fade show" role="alert">
+                        {{ message }}
+                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                    </div>
+                {% endfor %}
+            {% endif %}
+        {% endwith %}
+
+        <!-- 筛选与操作区 -->
+        <div class="eo-toolbar mb-3">
+            <div class="row g-2 align-items-end">
+                <div class="col-md-5 col-lg-4">
+                    <label class="form-label mb-1 small text-muted">车种</label>
+                    <select class="form-select form-select-sm" id="vehicleSelect">
+                        <option value="">-- 请选择车种 --</option>
+                        {% for v in (vehicles or []) %}
+                        <option value="{{ v }}">{{ v }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-auto">
+                    <button type="button" class="btn btn-sm btn-outline-primary" id="btnReloadParts">
+                        <i class="fa fa-refresh me-1"></i>刷新品番
+                    </button>
+                </div>
+                <div class="col-auto">
+                    <div class="form-check form-switch" title="开启后可追溯已冻结的历史 EO 版本">
+                        <input class="form-check-input" type="checkbox" id="chkIncludeFrozen">
+                        <label class="form-check-label small" for="chkIncludeFrozen">
+                            包含冻结数据
+                        </label>
+                    </div>
+                </div>
+                <div class="col-auto">
+                    <button type="button" class="btn btn-sm btn-primary" id="btnCompare" disabled>
+                        <i class="fa fa-play me-1"></i>开始对比
+                    </button>
+                </div>
+                {% if can_export %}
+                <div class="col-auto">
+                    <button type="button" class="btn btn-sm btn-success" id="btnExport" disabled>
+                        <i class="fa fa-file-excel-o me-1"></i>导出Excel
+                    </button>
+                </div>
+                {% endif %}
+                <div class="col-auto ms-auto">
+                    <span class="eo-hint" id="partCountHint">请先选择车种</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 品番清单 -->
+        <div class="card mb-3" id="partsCard" style="display:none;">
+            <div class="card-header d-flex justify-content-between align-items-center py-2">
+                <span class="fw-bold"><i class="fa fa-list-ul me-1"></i>品番与EO（仅列出存在多个 EO 的品番）</span>
+                <div class="d-flex gap-2 align-items-center">
+                    <input type="text" class="form-control form-control-sm" id="partFilter"
+                           placeholder="筛选品番…" style="width:160px;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="btnCheckAll">全选</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="btnUncheckAll">全不选</button>
+                </div>
+            </div>
+            <div class="part-table-wrap">
+                <table class="table table-sm table-hover part-table">
+                    <thead>
+                        <tr>
+                            <th style="width:42px;">
+                                <input type="checkbox" class="form-check-input" id="chkAllTop">
+                            </th>
+                            <th>品番</th>
+                            <th style="width:110px;">EO 数量</th>
+                            <th style="width:130px;">基准 EO（旧）</th>
+                            <th style="width:130px;">对比 EO（新）</th>
+                            <th style="width:150px;">SubList 行数</th>
+                            <th style="width:150px;">UsageList 行数</th>
+                        </tr>
+                    </thead>
+                    <tbody id="partsBody"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- 对比结果 -->
+        <div id="resultArea"></div>
+    </div>
+
+    <div class="loading-mask" id="loadingMask">
+        <div class="text-center">
+            <i class="fa fa-spinner fa-spin fa-3x text-primary"></i>
+            <div class="mt-2 text-muted" id="loadingText">处理中…</div>
+        </div>
+    </div>
+
+    <script>
+        window.EO_CONFIRM_CONFIG = {
+            canExport: {{ 'true' if can_export else 'false' }},
+            maxParts: {{ max_parts }},
+            subFields: {{ sub_fields | tojson }},
+            subKeyFields: {{ sub_key_fields | tojson }},
+            useFields: {{ use_fields | tojson }},
+            useKeyFields: {{ use_key_fields | tojson }}
+        };
+    </script>
+    {# bootstrap 仅在切换 Tab/Pill 时需要，defer 不阻塞 HTML 解析 #}
+    <script defer src="../static/js/bootstrap.bundle.min.js"></script>
+    {# 页面 JS 用 defer：与解析并行下载，DOM 就绪后按顺序执行 #}
+    <script defer src="{{ url_for('static', filename='js/pages/eo_change_confirm.js') }}?v={{ asset_v('js/pages/eo_change_confirm.js') }}"></script>
+    {% include '_scripts.html' %}
+</body>
+</html>

@@ -17,6 +17,10 @@ class UsageList(db.Model):
         # idx_usage_list_vehicle_subpno 覆盖）；移除低区分度、几乎不被查询命中的
         # idx_usage_list_part_name / idx_usage_list_usage / idx_usage_list_length
         # （字段基数极低，索引收益低于其维护与存储成本）。
+        # 性能优化：EO 变更确认页按 (VehicleType, SubPno, EoKsc) 分组统计行数。
+        # 把过滤列 deleted/is_frozen 放在分组列之前，使该查询成为纯覆盖索引扫描。
+        db.Index('idx_usage_list_veh_flags_pno_eo',
+                 'VehicleType', 'deleted', 'is_frozen', 'SubPno', 'EoKsc'),
     )
     id = db.Column(db.Integer, primary_key=True)
     SubPno = db.Column(db.String(50), nullable=False)
