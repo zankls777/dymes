@@ -262,6 +262,7 @@ def create_app():
     from routes_user_mgmt import user_mgmt_bp
     from routes_app_update import app_update_bp
     from routes_ops import ops_bp
+    from routes_jingxin_download import jingxin_bp
 
     # 注册蓝图
     app.register_blueprint(main_bp)
@@ -275,6 +276,8 @@ def create_app():
     app.register_blueprint(app_update_bp)
     # 白名单运维任务：预登记脚本，仅管理员执行
     app.register_blueprint(ops_bp)
+    # 资料自动下载(京信)：站点目录抓取与图纸批量下载，仅系统管理员可用
+    app.register_blueprint(jingxin_bp)
 
     # 用户管理扩展接口使用 JSON + fetch 调用，豁免 CSRF（与 rbac / mes 策略一致）
     try:
@@ -308,6 +311,13 @@ def create_app():
     try:
         from app_factory import csrf as _csrf
         _csrf.exempt(ops_bp)
+    except Exception:
+        pass
+
+    # 资料自动下载(京信) 接口使用 JSON + fetch 调用，豁免 CSRF（与 rbac / mes 策略一致）
+    try:
+        from app_factory import csrf as _csrf
+        _csrf.exempt(jingxin_bp)
     except Exception:
         pass
 
@@ -1080,5 +1090,17 @@ def create_app():
             create_app._auto_freeze_started = True
     except Exception as e:
         app.logger.warning(f"自动冻结调度线程启动失败: {e}")
+
+    # 启动京信图纸下载定时调度线程（daemon，每 20 秒检查一次，按配置 daily/interval 触发）
+    # 测试环境不启动，避免后台线程干扰用例（可用 BOM3_DISABLE_JX_SCHED=1 关闭）
+    try:
+        if (not app.config.get('TESTING')
+                and not os.environ.get('BOM3_DISABLE_JX_SCHED')
+                and not getattr(create_app, '_jx_download_sched_started', False)):
+            from utils.jingxin_download.scheduler import start_scheduler as _start_jx_sched
+            _start_jx_sched()
+            create_app._jx_download_sched_started = True
+    except Exception as e:
+        app.logger.warning(f"京信图纸下载调度线程启动失败: {e}")
 
     return app

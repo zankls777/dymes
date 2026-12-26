@@ -71,6 +71,10 @@ PAGE_DEFS = {
     'data_management': {'title': '数据备份管理', 'endpoint': 'main.data_management', 'tab': '数据备份管理', 'perm': 'can_data_management'},
     'menu_management': {'title': '菜单管理', 'endpoint': 'main.menu_management', 'tab': '菜单管理', 'perm': 'can_menu_management'},
     'ops_tasks': {'title': '白名单运维任务', 'endpoint': 'ops.tasks_page', 'tab': '白名单运维任务', 'perm': 'can_ops_task'},
+    # 资料自动下载(京信)：权限规则为「仅系统管理员」，不设可分配的 can_* 权限码，
+    # 由 admin_only 标记在侧边栏过滤与路由守卫两处双重校验
+    'jingxin_download': {'title': '资料自动下载(京信)', 'endpoint': 'jingxin.page',
+                         'tab': '资料自动下载(京信)', 'perm': None, 'admin_only': True},
     'shortcut_settings': {'title': '快捷键设置', 'endpoint': 'main.shortcut_settings', 'tab': '快捷键设置', 'perm': 'can_system_management'},
     'label_print': {'title': '标签打印', 'endpoint': 'main.label_print', 'tab': '标签打印', 'perm': 'can_label_print'},
     'about': {'title': '关于', 'endpoint': 'main.about', 'tab': '关于', 'perm': 'can_about'},
@@ -124,6 +128,7 @@ ENTRY_DEFS = {
     'data_management': {'title': '数据备份管理', 'icon': 'fa-database', 'page': 'data_management', 'flat': True},
     'menu_management': {'title': '菜单管理', 'icon': 'fa-list', 'page': 'menu_management', 'flat': True},
     'ops_tasks': {'title': '白名单运维任务', 'icon': 'fa-cogs', 'page': 'ops_tasks', 'flat': True},
+    'jingxin_download': {'title': '资料自动下载(京信)', 'icon': 'fa-cloud-download', 'page': 'jingxin_download', 'flat': True},
     'shortcut_settings': {'title': '快捷键设置', 'icon': 'fa-link', 'page': 'shortcut_settings', 'flat': True},
     'label_print': {'title': '标签打印', 'icon': 'fa-tags', 'page': 'label_print', 'flat': True},
     'about': {'title': '关于', 'icon': 'fa-info-circle', 'page': 'about', 'flat': True},
@@ -150,7 +155,7 @@ DEFAULT_GROUPS = [
     ]},
     {'key': 'system', 'title': '系统管理', 'entries': [
         'user_management', 'operation_logs', 'data_management',
-        'menu_management', 'ops_tasks', 'shortcut_settings', 'about',
+        'menu_management', 'ops_tasks', 'jingxin_download', 'shortcut_settings', 'about',
     ]},
 ]
 
@@ -281,10 +286,16 @@ def reset_layout():
 
 
 def _page_allowed(page_key, is_admin, permissions):
-    """判断页面是否对当前用户可见（管理员全可见）。"""
+    """判断页面是否对当前用户可见（管理员全可见）。
+
+    admin_only=True 的页面（如「资料自动下载(京信)」）仅管理员可见，
+    不参与 can_* 权限分配，普通用户即便有其它系统管理权限也不会展示入口。
+    """
     page = PAGE_DEFS.get(page_key)
     if not page:
         return False
+    if page.get('admin_only'):
+        return bool(is_admin)
     perm = page.get('perm')
     return bool(is_admin or not perm or permissions.get(perm))
 

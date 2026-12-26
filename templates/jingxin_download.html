@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}">
+    <title>{{ page_title or '资料自动下载(京信)' }} - 大焱资料管理系统</title>
+    <link href="../static/css/bootstrap.min.css" rel="stylesheet">
+    <link href="../static/css/font-awesome.min.css" rel="stylesheet">
+    {% include '_styles.html' %}
+    <style>
+        /* 资料自动下载(京信)：沿用 bom3 浅色卡片风格，指标区与日志区做等宽排版 */
+        .jx-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+        .jx-head h1 { margin: 0; color: #1f2937; }
+        .jx-desc { margin: 0; font-size: .82rem; color: #64748b; }
+        .jx-pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 12px; border-radius: 999px;
+                   font-size: .78rem; font-weight: 600; background: #eef4ff; color: #1b5fd4; border: 1px solid #d7e5ff; }
+        .jx-dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+        .jx-dot.run { background: #22c55e; animation: jxPulse 1.6s infinite; }
+        @keyframes jxPulse { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,.45);} 70% { box-shadow: 0 0 0 7px rgba(34,197,94,0);} 100% { box-shadow: 0 0 0 0 rgba(34,197,94,0);} }
+        .jx-card { background: #fff; border: 1px solid #e2ebf9; border-radius: 12px;
+                   box-shadow: 0 4px 16px rgba(15, 23, 42, .05); margin-bottom: 16px; overflow: hidden; }
+        .jx-card-head { display: flex; align-items: center; gap: 10px; padding: 11px 16px; border-bottom: 1px solid #eef2f9; }
+        .jx-card-head h2 { font-size: .95rem; font-weight: 600; margin: 0; color: #1f2937; }
+        .jx-card-head .sub { font-size: .78rem; color: #94a3b8; }
+        .jx-card-body { padding: 16px; }
+        .jx-metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; background: #e7eefb;
+                      border: 1px solid #e2ebf9; border-radius: 12px; overflow: hidden; margin-bottom: 16px; }
+        .jx-metric { background: #fff; padding: 12px 14px; }
+        .jx-metric .k { font-size: .7rem; letter-spacing: .04em; color: #94a3b8; text-transform: uppercase; }
+        .jx-metric .v { font-size: 1.15rem; font-weight: 650; margin-top: 4px; color: #1f2937; font-variant-numeric: tabular-nums; }
+        .jx-metric .v.ok { color: #15803d; }
+        #jxLog { height: 42vh; min-height: 280px; overflow-y: auto; padding: 12px 16px; background: #0f172a;
+                 font-family: Consolas, Menlo, "SFMono-Regular", monospace; font-size: .78rem; line-height: 1.65; }
+        .jx-ln { display: flex; gap: 10px; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; }
+        .jx-ln .t { color: #64748b; flex-shrink: 0; }
+        .jx-ln .lv { flex-shrink: 0; width: 48px; font-weight: 600; color: #60a5fa; }
+        .jx-ln.warn .lv { color: #fbbf24; } .jx-ln.warn .m { color: #fde68a; }
+        .jx-ln.err .lv { color: #f87171; } .jx-ln.err .m { color: #fca5a5; }
+        .jx-current { display: flex; align-items: center; gap: 8px; padding: 9px 16px; border-top: 1px solid #eef2f9;
+                      font-size: .8rem; color: #475569; font-family: Consolas, Menlo, monospace; }
+        .jx-current .lbl { color: #94a3b8; flex-shrink: 0; }
+        .jx-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 20px; }
+        .jx-field { display: flex; flex-direction: column; gap: 5px; }
+        .jx-field.full { grid-column: 1 / -1; }
+        .jx-field label { font-size: .78rem; color: #64748b; margin: 0; }
+        .jx-field label code { font-family: Consolas, Menlo, monospace; color: #94a3b8; font-size: .72rem; }
+        .jx-switch { display: flex; align-items: center; gap: 9px; padding-top: 22px; }
+        .jx-switch input { width: 16px; height: 16px; accent-color: #2563eb; }
+        .jx-switch span { font-size: .82rem; color: #475569; }
+        .jx-field.hidden { display: none; }
+        .jx-save-hint { font-size: .78rem; color: #15803d; opacity: 0; transition: opacity .2s; }
+        .jx-save-hint.show { opacity: 1; }
+        .jx-spin { width: 12px; height: 12px; border: 2px solid #dbe4f3; border-top-color: #2563eb; border-radius: 50%;
+                   animation: jxSpin .7s linear infinite; flex-shrink: 0; }
+        @keyframes jxSpin { to { transform: rotate(360deg); } }
+        @media (max-width: 900px) {
+            .jx-metrics { grid-template-columns: repeat(2, 1fr); }
+            .jx-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+{% include '_navbar.html' %}
+<div class="container-fluid mt-4">
+    <div class="jx-head">
+        <div>
+            <h1 class="h3 mb-1"><i class="fa fa-cloud-download text-primary me-2"></i>{{ page_title or '资料自动下载(京信)' }}</h1>
+            <p class="jx-desc">按目录遍历京信图纸站点并批量下载图纸/文档；支持增量与全量两种模式、定时自动抓取（仅系统管理员可用）。</p>
+            <p class="jx-desc" style="margin-top:4px;">当前目标 <code id="jxCurTarget">—</code></p>
+        </div>
+        <div class="ms-auto d-flex flex-wrap align-items-center gap-2">
+            <span class="jx-pill"><span class="jx-dot" id="jxDot"></span><span id="jxState">加载中</span></span>
+            <button type="button" class="btn btn-primary btn-sm" id="jxBtnStartIncr">
+                <i class="fa fa-download"></i> 增量启动
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" id="jxBtnStartFull">
+                <i class="fa fa-refresh"></i> 全量启动
+            </button>
+            <button type="button" class="btn btn-outline-danger btn-sm" id="jxBtnStop">
+                <i class="fa fa-stop"></i> 停止
+            </button>
+        </div>
+    </div>
+
+    <div id="jxAlert" class="alert alert-warning py-2 px-3 d-none" style="font-size:.82rem;"></div>
+
+    <section class="jx-metrics">
+        <div class="jx-metric"><div class="k">下载速度</div><div class="v ok" id="jxmSpeed">0 B/s</div></div>
+        <div class="jx-metric"><div class="k">请求频率</div><div class="v" id="jxmReqRate">0 /s</div></div>
+        <div class="jx-metric"><div class="k">已下载量</div><div class="v" id="jxmBytes">0 B</div></div>
+        <div class="jx-metric"><div class="k">扫描目录</div><div class="v" id="jxmPages">0</div></div>
+        <div class="jx-metric"><div class="k">下载文件</div><div class="v" id="jxmFiles">0</div></div>
+        <div class="jx-metric"><div class="k">已跳过</div><div class="v" id="jxmSkipped">0</div></div>
+        <div class="jx-metric"><div class="k">运行时长</div><div class="v" id="jxmElapsed">--</div></div>
+        <div class="jx-metric"><div class="k">空闲</div><div class="v" id="jxmIdle">--</div></div>
+        <div class="jx-metric"><div class="k">运行线程</div><div class="v" id="jxmThread">—</div></div>
+        <div class="jx-metric"><div class="k">模式</div><div class="v" id="jxmMode">—</div></div>
+    </section>
+
+    <section class="jx-card">
+        <div class="jx-card-head">
+            <h2><i class="fa fa-terminal text-primary me-1"></i> 运行日志</h2>
+            <span class="sub" id="jxLogCount"></span>
+            <div class="ms-auto d-flex align-items-center gap-2">
+                <label class="jx-switch" style="padding-top:0;margin:0;">
+                    <input type="checkbox" id="jxAutoScroll" checked><span>自动滚动</span>
+                </label>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="jxBtnClear">清空</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="jxBtnExport">导出</button>
+            </div>
+        </div>
+        <div id="jxLog"></div>
+        <div class="jx-current">
+            <span class="jx-spin" id="jxSpin" style="display:none"></span>
+            <span class="lbl">当前</span><span id="jxCurItem">—</span>
+        </div>
+    </section>
+
+    <section class="jx-card">
+        <div class="jx-card-head">
+            <h2><i class="fa fa-clock-o text-primary me-1"></i> 定时任务</h2>
+            <span class="sub" id="jxSchedPlan"></span>
+        </div>
+        <div class="jx-card-body">
+            <div class="jx-grid">
+                <div class="jx-field jx-switch"><input type="checkbox" data-key="SCHED_ENABLED"><span>启用定时 <code>SCHED_ENABLED</code></span></div>
+                <div class="jx-field">
+                    <label>定时方式 <code>SCHED_MODE</code></label>
+                    <select class="form-select form-select-sm" data-key="SCHED_MODE" id="jxSchedMode">
+                        <option value="daily">每日定时（到点启动/停止）</option>
+                        <option value="interval">固定间隔（每隔 N 分钟跑一次）</option>
+                    </select>
+                </div>
+                <div class="jx-field daily-only"><label>每日启动时间 HH:MM <code>SCHED_START</code></label><input type="text" class="form-control form-control-sm" placeholder="02:00" data-key="SCHED_START"></div>
+                <div class="jx-field daily-only"><label>每日停止时间 HH:MM <code>SCHED_STOP</code></label><input type="text" class="form-control form-control-sm" placeholder="06:00" data-key="SCHED_STOP"></div>
+                <div class="jx-field interval-only"><label>间隔 / 分钟 <code>SCHED_INTERVAL_MIN</code></label><input type="number" class="form-control form-control-sm" data-key="SCHED_INTERVAL_MIN"></div>
+                <div class="jx-field interval-only"><label>每次运行 / 分钟 <code>SCHED_DURATION_MIN</code></label><input type="number" class="form-control form-control-sm" data-key="SCHED_DURATION_MIN"></div>
+            </div>
+        </div>
+    </section>
+
+    <section class="jx-card">
+        <div class="jx-card-head">
+            <h2><i class="fa fa-sliders text-primary me-1"></i> 抓取配置</h2>
+            <span class="sub">修改后点击保存，下次启动生效</span>
+        </div>
+        <div class="jx-card-body">
+            <div class="jx-grid">
+                <div class="jx-field full"><label>目标地址 <code>BASE_URL</code></label><input type="text" class="form-control form-control-sm" data-key="BASE_URL"></div>
+                <div class="jx-field full"><label>下载目录 <code>OUTPUT_DIR</code></label><input type="text" class="form-control form-control-sm" data-key="OUTPUT_DIR"></div>
+                <div class="jx-field">
+                    <label>下载模式 <code>DOWNLOAD_MODE</code>（按钮临时覆盖）</label>
+                    <select class="form-select form-select-sm" data-key="DOWNLOAD_MODE" id="jxDlMode">
+                        <option value="incr">增量（已存在则跳过）</option>
+                        <option value="full">全量（大小校验补全）</option>
+                    </select>
+                </div>
+                <div class="jx-field"><label>请求最小间隔 / 秒 <code>MIN_INTERVAL</code></label><input type="number" step="0.1" class="form-control form-control-sm" data-key="MIN_INTERVAL"></div>
+                <div class="jx-field"><label>重试次数 <code>RETRIES</code></label><input type="number" class="form-control form-control-sm" data-key="RETRIES"></div>
+                <div class="jx-field"><label>退避基数 / 秒 <code>BACKOFF_BASE</code></label><input type="number" step="0.1" class="form-control form-control-sm" data-key="BACKOFF_BASE"></div>
+                <div class="jx-field"><label>退避上限 / 秒 <code>BACKOFF_MAX</code></label><input type="number" step="0.1" class="form-control form-control-sm" data-key="BACKOFF_MAX"></div>
+                <div class="jx-field"><label>请求超时 / 秒 <code>TIMEOUT</code></label><input type="number" class="form-control form-control-sm" data-key="TIMEOUT"></div>
+                <div class="jx-field"><label>最大运行时长 / 秒 <code>MAX_RUNTIME</code></label><input type="number" class="form-control form-control-sm" data-key="MAX_RUNTIME"></div>
+                <div class="jx-field jx-switch"><input type="checkbox" data-key="SAME_HOST_ONLY"><span>仅同域名 <code>SAME_HOST_ONLY</code></span></div>
+                <div class="jx-field jx-switch"><input type="checkbox" data-key="VERIFY_TLS"><span>校验 HTTPS 证书 <code>VERIFY_TLS</code></span></div>
+                <div class="jx-field full"><label>请求头 User-Agent <code>USER_AGENT</code></label><input type="text" class="form-control form-control-sm" data-key="USER_AGENT"></div>
+                <div class="jx-field full"><label>下载扩展名（逗号分隔） <code>FILE_EXTENSIONS</code></label><textarea rows="2" class="form-control form-control-sm" data-key="FILE_EXTENSIONS"></textarea></div>
+            </div>
+            <div class="mt-3 pt-3 border-top d-flex align-items-center gap-2 flex-wrap">
+                <button type="button" class="btn btn-primary btn-sm" id="jxBtnSaveCfg">保存配置</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="jxBtnReloadCfg">重新载入</button>
+                <button type="button" class="btn btn-outline-danger btn-sm" id="jxBtnResetCfg">恢复默认</button>
+                <span class="jx-save-hint" id="jxSaveHint">已保存</span>
+                <span class="text-muted" style="font-size:.75rem;">
+                    「重新载入」重读已保存配置；「恢复默认」丢弃已保存配置，回到内置默认值
+                </span>
+            </div>
+        </div>
+    </section>
+</div>
+
+<div class="toast-container position-fixed bottom-0 end-0 p-3" style="z-index: 1080;">
+    <div id="jxToast" class="toast align-items-center text-bg-dark border-0" role="alert" aria-live="assertive" aria-atomic="true">
+        <div class="d-flex">
+            <div class="toast-body" id="jxToastMsg"></div>
+            <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="关闭"></button>
+        </div>
+    </div>
+</div>
+
+<script src="../static/js/bootstrap.bundle.min.js"></script>
+<script defer src="{{ url_for('static', filename='js/pages/jingxin_download.js') }}?v={{ asset_v('js/pages/jingxin_download.js') }}"></script>
+</body>
+</html>

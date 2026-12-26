@@ -586,6 +586,7 @@
                     <option value="set_user_groups">设置用户权限组</option>
                     <option value="set_user_overrides">设置用户权限</option>
                     <option value="system_update">系统更新</option>
+                    <option value="jingxin_download">京信图纸下载</option>
                 </select>
                 <!-- 自定义可搜索下拉 -->
                 <div class="optype-select" id="optypeWrapper">
@@ -895,7 +896,7 @@ function renderLogs(logs) {
             'upload_inbound', 'delete_inbound', 'export_inbound',
             'delete_inventory_check', 'submit_inventory_check',
             'submit_defective', 'delete_defective', 'export_defective',
-            'mes_delete', 'mes_batch_delete', 'ops_task'].includes(log.operation_type);
+            'mes_delete', 'mes_batch_delete', 'ops_task', 'jingxin_download'].includes(log.operation_type);
         // 列表接口为了性能不再返回 file_path，这里按类型判断上传也允许查看明细（明细在弹窗内按需加载）
         const isBatchUpload = (log.operation_type === 'upload_file');
         const isBatchOp = isBatchType || isBatchUpload;
@@ -957,7 +958,8 @@ function getLogTypeClass(operationType) {
         'add_role': 'user', 'update_role': 'user', 'delete_role': 'user',
         'set_role_permissions': 'user', 'set_user_roles': 'user', 'set_user_overrides': 'user',
         // 系统维护
-        'system_update': 'upload'
+        'system_update': 'upload',
+        'jingxin_download': 'download'
     };
     return typeMap[operationType] || 'user';
 }
@@ -1028,6 +1030,7 @@ function getOperationTypeName(operationType) {
         // 系统维护
         'system_update': '系统更新',
         'ops_task': '运维任务',
+        'jingxin_download': '京信图纸下载',
         // MES
         'mes_delete': 'MES删除',
         'mes_batch_delete': 'MES批量删除'

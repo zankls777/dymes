@@ -43,6 +43,7 @@ ROOT_ALLOW = {
     # 业务路由蓝图（app_factory 启动时按蓝图注册，缺一不可）
     "routes.py", "routes_cad.py", "routes_rbac.py", "routes_nas.py",
     "routes_mes.py", "routes_mes_modules.py", "routes_user_mgmt.py",
+    "routes_jingxin_download.py",
     # 后台服务/引擎（app_factory 及 routes 运行时按需导入）
     "data_management_service.py", "db_maintenance.py", "auto_backup_service.py",
     "invest_summary_engine.py", "auto_loading_engine.py",

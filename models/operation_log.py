@@ -141,6 +141,7 @@ class OperationType:
     # 系统维护
     SYSTEM_UPDATE = 'system_update'  # 系统在线更新
     OPS_TASK = 'ops_task'  # 白名单运维任务执行
+    JINGXIN_DOWNLOAD = 'jingxin_download'  # 资料自动下载(京信)任务操作
     # MES 模块
     MES_DELETE = 'mes_delete'  # MES 单条删除
     MES_BATCH_DELETE = 'mes_batch_delete'  # MES 批量删除
