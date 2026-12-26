@@ -311,7 +311,15 @@
             if (searchEo) {
                 url.searchParams.set('search_eo', searchEo);
             }
-            
+
+            // 筛选条件变化后，之前基于旧筛选结果的选择必须清空，
+            // 否则「全选 → 改筛选 → 批量删除」会误删超出当前筛选范围的数据。
+            resetCheckboxSelection();
+            window.allFilesData = null;
+            if (window.isBatchDeleteMode) {
+                exitBatchDeleteMode();
+            }
+
             // 使用AJAX加载搜索结果，不刷新页面
             loadSearchResults(url.toString());
         }
@@ -1454,36 +1462,35 @@ document.getElementById('confirm-download').addEventListener('click', async func
 
         // 选择所有数据（包括所有页面）
         function selectAllData() {
-            const currentPageIds = Array.from(document.querySelectorAll('.file-checkbox')).map(checkbox => checkbox.value);
-            
-            // 获取所有页面的文件ID
+            // 获取当前筛选条件下的全部文件ID（仅限筛选范围内的数据）
             getAllFileIds().then(allIds => {
+                const idSet = new Set(allIds.map(id => String(id)));
+
                 // 设置全局选择状态
-                window.globalSelectionIds = [...allIds]; // 使用展开运算符创建新数组
-                
-                // 设置当前页面的复选框为选中状态
-                const checkboxes = document.querySelectorAll('.file-checkbox');
-                checkboxes.forEach(checkbox => {
-                    checkbox.checked = true;
+                window.globalSelectionIds = [...allIds];
+
+                // 只勾选确实落在筛选范围内的当前页复选框，避免选中越界数据
+                document.querySelectorAll('.file-checkbox').forEach(checkbox => {
+                    checkbox.checked = idSet.has(String(checkbox.value));
                 });
-                
+
                 // 设置全选复选框状态
                 const selectAllCheckbox = document.getElementById('selectAllCheckbox');
                 if (selectAllCheckbox) {
-                    selectAllCheckbox.checked = true;
+                    selectAllCheckbox.checked = allIds.length > 0;
                     selectAllCheckbox.indeterminate = false;
                 }
-                
+
                 // 更新状态
                 updateSelectedCount();
                 updateBatchDeleteButton();
                 updateSelectAllButtonText();
                 updateBatchToolbar();
-                
+
                 // 显示选择提示
                 showSelectionInfo(allIds.length);
             }).catch(error => {
-                console.error('获取所有文件ID失败:', error);
+                console.error('获取文件ID失败:', error);
                 // 如果获取失败，至少选择当前页
                 selectCurrentPageOnly();
             });
@@ -1557,26 +1564,41 @@ document.getElementById('confirm-download').addEventListener('click', async func
         }
 
         // 获取所有页面的文件信息
+        // 收集当前页面的全部筛选条件（与列表页口径一致）
+        // 关键：show_frozen 与 search_date 不在表单里，只能从当前 URL 读取，
+        // 否则 file_management?show_frozen=true&search_eo=b2 这类组合下全选会越界。
+        function buildFilterParams() {
+            const params = new URLSearchParams();
+            const current = new URL(window.location.href).searchParams;
+
+            const filename = document.getElementById('search_filename')?.value?.trim() || '';
+            const vehicleType = document.getElementById('search_vehicle_type')?.value?.trim() || '';
+            const eo = document.getElementById('search_eo')?.value?.trim() || '';
+
+            if (filename) params.append('search_filename', filename);
+            if (vehicleType) params.append('search_vehicle_type', vehicleType);
+            if (eo) params.append('search_eo', eo);
+
+            // 冻结视图与上传日期不在搜索表单内，直接沿用当前 URL
+            const showFrozen = current.get('show_frozen');
+            if (showFrozen !== null && showFrozen !== '') params.append('show_frozen', showFrozen);
+            const searchDate = current.get('search_date');
+            if (searchDate) params.append('search_date', searchDate);
+
+            return params;
+        }
+
+        // 获取当前筛选条件下所有页面的文件ID
         function getAllFileIds() {
-            // 获取当前的搜索参数
-            const searchParams = new URLSearchParams();
-            const searchFilename = document.getElementById('search_filename')?.value || '';
-            const searchVehicleType = document.getElementById('search_vehicle_type')?.value || '';
-            const searchFileType = document.getElementById('search_file_type')?.value || '';
-            const searchEo = document.getElementById('search_eo')?.value || '';
-            
-            if (searchFilename) searchParams.append('search', searchFilename);
-            if (searchVehicleType) searchParams.append('vehicle_type', searchVehicleType);
-            if (searchFileType) searchParams.append('type', searchFileType);
-            if (searchEo) searchParams.append('eo', searchEo);
-            
-            // 先获取所有文件ID
+            const searchParams = buildFilterParams();
+
+            // 先获取筛选范围内的所有文件ID
             return fetch(((window.FM_URLS && window.FM_URLS.getAllFileIds) || '') + '?' + searchParams.toString())
                 .then(response => response.json())
                 .then(data => {
                     if (data.success && data.file_ids) {
                         const fileIds = data.file_ids.map(id => id.toString());
-                        
+
                         // 如果文件数量不太多（<1000），获取精简文件信息用于显示
                         // 性能优化：改用 all_slim 接口，仅返回 id/filename/file_type/is_frozen，
                         // 避免 per_page=999999 加载完整字段与关联对象。
@@ -1595,18 +1617,18 @@ document.getElementById('confirm-download').addEventListener('click', async func
                             return fileIds;
                         }
                     } else {
-                        throw new Error('获取文件ID失败');
+                        throw new Error(data.error || '获取文件ID失败');
                     }
                 });
         }
 
-        // 显示选择信息
+        // 显示选择信息（范围限定为当前筛选结果）
         function showSelectionInfo(count) {
             const info = document.getElementById('batch-delete-info');
             info.innerHTML = `
                 <div class="d-flex justify-content-between align-items-center">
                     <div>
-                        <i class="fa fa-info-circle me-2"></i>已选择 ${count} 个文件（包括所有页面）
+                        <i class="fa fa-info-circle me-2"></i>已选择 ${count} 个文件（当前筛选范围内的全部结果）
                     </div>
                     <button type="button" id="cancel-batch" class="btn btn-sm btn-outline-secondary">
                         <i class="fa fa-times"></i> 取消选择

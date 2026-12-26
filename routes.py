@@ -793,38 +793,86 @@ def list_uploaded_files():
         return jsonify({'success': False, 'error': '获取文件列表失败'}), 500
 
 
+def _build_file_filters(query, args):
+    """按页面筛选条件给 FileInfo 查询追加过滤条件。
+
+    页面列表(file_management)与全选接口(/api/files/ids、/api/files/all_slim)
+    必须使用完全一致的口径，否则「全选」会选中超出当前筛选范围的数据。
+    参数同时兼容两套命名：页面表单用 search_* 前缀，旧接口用短名。
+
+    Args:
+        query: FileInfo 查询对象（Query 或 db.session.query(...) 均可）
+        args: request.args 或等价的取参函数
+
+    Returns:
+        (query, filters): 追加过滤后的查询对象与规范化后的筛选值字典
+    """
+    def pick(*names):
+        for name in names:
+            value = args.get(name, '', type=str)
+            if value is not None:
+                value = value.strip()
+            if value:
+                return value
+        return ''
+
+    filename = pick('search_filename', 'search')
+    vehicle_type = pick('search_vehicle_type', 'vehicle_type')
+    eo = pick('search_eo', 'eo')
+    file_type = pick('search_file_type', 'type')
+    search_date = pick('search_date')
+    show_frozen = pick('show_frozen')
+
+    # 冻结视图：与 file_management 页面完全一致（true=仅冻结，all=全部，其它=仅活跃）
+    if show_frozen == 'true':
+        query = query.filter(FileInfo.is_frozen == True)  # noqa: E712
+    elif show_frozen == 'all':
+        pass
+    else:
+        query = query.filter(FileInfo.is_frozen == False)  # noqa: E712
+
+    if filename:
+        query = query.filter(FileInfo.filename.ilike(f'%{filename}%'))
+    if vehicle_type:
+        query = query.filter(FileInfo.vehicle_type.ilike(f'%{vehicle_type}%'))
+    if eo:
+        query = query.filter(FileInfo.eo.ilike(f'%{eo}%'))
+    if file_type:
+        query = query.filter(FileInfo.file_type.ilike(f'%{file_type}%'))
+    if search_date:
+        query = apply_date_filter(query, search_date)
+
+    filters = {
+        'search_filename': filename, 'search_vehicle_type': vehicle_type,
+        'search_eo': eo, 'search_file_type': file_type,
+        'search_date': search_date, 'show_frozen': show_frozen,
+    }
+    return query, filters
+
+
 @main_bp.route('/api/files/ids', methods=['GET'])
 @login_required
 def get_all_file_ids():
-    """获取所有文件ID，用于全选功能"""
+    """获取当前筛选条件下的所有文件ID，用于全选功能。
+
+    口径必须与页面列表一致（含 show_frozen / search_date），
+    否则 show_frozen=true&search_eo=b2 这类组合下会选中全部文件。
+    """
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
     if not check_multiple_permissions(
             session['user_id'], ['can_file_management', 'can_file_comparison']):
         return jsonify({'success': False, 'error': '您没有查看文件列表的权限'}), 403
     try:
-        search = request.args.get('search', '', type=str).strip()
-        ftype = request.args.get('type', '', type=str).strip()
-        eo = request.args.get('eo', '', type=str).strip()
-        vehicle_type = request.args.get('vehicle_type', '', type=str).strip()
-
-        query = FileInfo.query
-        if search:
-            query = query.filter(FileInfo.filename.ilike(f'%{search}%'))
-        if ftype:
-            query = query.filter(FileInfo.file_type.ilike(f'%{ftype}%'))
-        if eo:
-            query = query.filter(FileInfo.eo.ilike(f'%{eo}%'))
-        if vehicle_type:
-            query = query.filter(FileInfo.vehicle_type.ilike(f'%{vehicle_type}%'))
-
+        query, filters = _build_file_filters(FileInfo.query, request.args)
         # 只获取ID，不获取其他字段，提高性能
         file_ids = [f.id for f in query.with_entities(FileInfo.id).all()]
 
         return jsonify({
             'success': True,
             'file_ids': file_ids,
-            'total_count': len(file_ids)
+            'total_count': len(file_ids),
+            'filters': filters,
         })
     except Exception as e:
         current_app.logger.error(f"获取文件ID失败: {str(e)}")
@@ -834,10 +882,11 @@ def get_all_file_ids():
 @main_bp.route('/api/files/all_slim', methods=['GET'])
 @csrf_exempt_route
 def get_all_files_slim():
-    """返回全部文件的精简元数据（id/filename/file_type/is_frozen），用于前端全选与批量删除展示。
+    """返回当前筛选条件下全部文件的精简元数据，用于前端全选与批量删除展示。
 
     性能优化：原前端调用 list_uploaded_files?per_page=999999 会加载完整 FileInfo 对象与关联用户，
     这里仅投影 4 个必要列，避免冗余字段与关联对象的加载。
+    筛选口径与页面列表一致（含 show_frozen / search_date）。
     """
     if 'user_id' not in session:
         return jsonify({'success': False, 'error': '未登录'}), 401
@@ -845,31 +894,21 @@ def get_all_files_slim():
             session['user_id'], ['can_file_management', 'can_file_comparison']):
         return jsonify({'success': False, 'error': '您没有查看文件列表的权限'}), 403
     try:
-        search = request.args.get('search', '', type=str).strip()
-        ftype = request.args.get('type', '', type=str).strip()
-        eo = request.args.get('eo', '', type=str).strip()
-        vehicle_type = request.args.get('vehicle_type', '', type=str).strip()
-
-        query = db.session.query(
-            FileInfo.id, FileInfo.filename, FileInfo.file_type, FileInfo.is_frozen
-        )
-        if search:
-            query = query.filter(FileInfo.filename.ilike(f'%{search}%'))
-        if ftype:
-            query = query.filter(FileInfo.file_type.ilike(f'%{ftype}%'))
-        if eo:
-            query = query.filter(FileInfo.eo.ilike(f'%{eo}%'))
-        if vehicle_type:
-            query = query.filter(FileInfo.vehicle_type.ilike(f'%{vehicle_type}%'))
+        query, filters = _build_file_filters(
+            db.session.query(FileInfo.id, FileInfo.filename,
+                             FileInfo.file_type, FileInfo.is_frozen),
+            request.args)
 
         items = [
             {'id': fid, 'filename': fname, 'file_type': ftype_, 'is_frozen': bool(frozen)}
             for fid, fname, ftype_, frozen in query.all()
         ]
-        return jsonify({'success': True, 'items': items, 'total_count': len(items)})
+        return jsonify({'success': True, 'items': items,
+                        'total_count': len(items), 'filters': filters})
     except Exception as e:
         current_app.logger.error(f"获取文件精简列表失败: {str(e)}")
         return jsonify({'success': False, 'error': '获取文件精简列表失败'}), 500
+
 
 
 # ============== 文件冻结/解冻 API ==============
